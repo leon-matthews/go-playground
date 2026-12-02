@@ -9,7 +9,7 @@ import (
 // Opcodes
 const (
 	AddA = 90  // Add next operand into A
-	Bra  = 240 // Branch always skips ahead by its argument's value
+	Bra  = 240 // Branch always skips ahead by next operand's value
 	DecA = 64  // Decrement value in A
 	Halt = 0   // Halt stepping
 	IncA = 48  // Increment value in A

@@ -38,10 +38,9 @@ func TestBranchAlways(t *testing.T) {
 		t.Parallel()
 		cpu := r8.NewCPU()
 		program := []byte{
-			r8.Bra,
-			1,
+			r8.Bra, 1, // Skip next instruction
 			r8.Halt,
-			r8.Halt,
+			r8.Halt, // We resume from here
 		}
 		cpu.RunProgram(program)
 		assert.Equal(t, uint16(4), cpu.PC)
