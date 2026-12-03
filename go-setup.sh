@@ -58,4 +58,4 @@ fi
 
 echo
 echo "Clear all Go caches"
-#go clean -cache -testcache -modcache -fuzzcache
+go clean -cache -testcache -modcache -fuzzcache
