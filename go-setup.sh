@@ -6,7 +6,7 @@ PACKAGES=(
     go.etcd.io/bbolt/cmd/bbolt@latest
     golang.org/x/perf/cmd/benchstat@latest
     github.com/peterretief/codemap@latest
-    github.com/charmbracelet/glow@latest
+    charm.land/glow/v3@latest
     mvdan.cc/gofumpt@latest
     golang.org/x/tools/cmd/goimports@latest
     github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.15.0
@@ -18,6 +18,7 @@ PACKAGES=(
     github.com/tsliwowicz/go-wrk@latest
     go.uber.org/nilaway/cmd/nilaway@latest
     github.com/six-ddc/plow@latest
+    github.com/rclone/rclone@latest
     github.com/mgechev/revive@latest
     github.com/boyter/scc/v4@latest
     golang.org/x/tools/cmd/stringer@latest
@@ -57,4 +58,4 @@ fi
 
 echo
 echo "Clear all Go caches"
-go clean -cache -testcache -modcache -fuzzcache
+#go clean -cache -testcache -modcache -fuzzcache
