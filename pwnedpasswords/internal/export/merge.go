@@ -104,7 +104,6 @@ func humanMergeProgress(kind string, read, merged, skipped, malformed int64, sam
 
 // MergeOptions carries the resolved command-line settings for [Merge].
 type MergeOptions struct {
-	DBPath   string
 	Files    []string
 	Stdin    io.Reader // Read in place of a file named "-"
 	Progress time.Duration
@@ -113,19 +112,13 @@ type MergeOptions struct {
 	FileLog    *slog.Logger // Matching structured progress records
 }
 
-// Merge streams one or more CSVs of "password,count" rows into the output
-// database, inserting each password that is not already present and leaving
-// existing counts untouched. Every input is opened up front so a bad path fails
+// Merge streams one or more CSVs of "password,count" rows into db, inserting
+// each password that is not already present and leaving existing counts
+// untouched. Every input is opened up front so a bad path fails
 // before any heavy work begins. A path of "-" reads from stdin. Malformed rows are
 // skipped with a warning rather than aborting the run, so one bad line cannot
 // spoil a long restore.
-func Merge(ctx context.Context, opts MergeOptions) (err error) {
-	db, err := database.Open(ctx, opts.DBPath)
-	if err != nil {
-		return err
-	}
-	defer db.Close()
-
+func Merge(ctx context.Context, db *database.DB, opts MergeOptions) (err error) {
 	writer := db.NewBatchWriter()
 	defer func() {
 		if cerr := writer.Close(); cerr != nil && err == nil {
@@ -152,7 +145,7 @@ func Merge(ctx context.Context, opts MergeOptions) (err error) {
 		if ctx.Err() != nil {
 			break
 		}
-		slog.Info("merging CSV into database", "csv", in.name, "database", opts.DBPath)
+		slog.Info("merging CSV into database", "csv", in.name)
 		before := counters.snapshot()
 		if err := mergeFile(ctx, dbCtx, writer, &counters, in.reader); err != nil {
 			return fmt.Errorf("merging %q: %w", in.name, err)

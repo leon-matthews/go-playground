@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"runtime"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -32,7 +33,7 @@ func newBruteforceCmd(r *root) *cobra.Command {
 		Use:   "bruteforce",
 		Short: bruteforceUsage,
 		Args:  cobra.NoArgs,
-		RunE: func(cmd *cobra.Command, _ []string) error {
+		RunE: func(cmd *cobra.Command, _ []string) (err error) {
 			logs, err := setupLogging(cmd.ErrOrStderr(), r.verbose)
 			if err != nil {
 				return err
@@ -43,7 +44,15 @@ func newBruteforceCmd(r *root) *cobra.Command {
 				return err
 			}
 			opts.ConsoleLog, opts.FileLog = logs.console, logs.file
-			return bruteforce.Run(cmd.Context(), opts)
+
+			// Each worker may look up a filter hit in the cache at once
+			chk, closeChecker, err := openChecker(cmd.Context(), opts.DBPath, opts.CachePath, opts.FilterPath, opts.Workers)
+			if err != nil {
+				return err
+			}
+			defer func() { err = errors.Join(err, closeChecker()) }()
+
+			return bruteforce.Run(cmd.Context(), chk, opts)
 		},
 	}
 	cmd.Flags().IntVarP(&f.level, "alphabet", "a", 0,
@@ -96,6 +105,10 @@ func resolveBruteforceOptions(cmd *cobra.Command, r *root, f bruteforceFlags) (b
 			return bruteforce.Options{}, err
 		}
 		applyCheckpoint(cmd, &opts, cp)
+	}
+
+	if opts.Workers < 1 {
+		opts.Workers = runtime.NumCPU()
 	}
 
 	alphabet, err := bruteforce.AlphabetForLevel(opts.Level)

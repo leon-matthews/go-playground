@@ -13,65 +13,24 @@ import (
 	"time"
 
 	"local.dev/pwnedpasswords/internal/checker"
-	"local.dev/pwnedpasswords/internal/database"
-	"local.dev/pwnedpasswords/internal/filter"
 	"local.dev/pwnedpasswords/internal/progress"
 )
 
 // Options carries the resolved command-line settings.
 type Options struct {
-	DBPath     string
-	CachePath  string
-	FilterPath string
-	Progress   time.Duration
-	Files      []string
-	Stdin      io.Reader // Read in place of a file named "-"
+	Progress time.Duration
+	Files    []string
+	Stdin    io.Reader // Read in place of a file named "-"
 
 	ConsoleLog *slog.Logger // Friendly progress lines
 	FileLog    *slog.Logger // Matching structured progress records
 }
 
-// Run opens the databases, loads the filter if present, and records every
-// word-list password found in the breach corpus along with its breach count.
-func Run(ctx context.Context, opts Options) (err error) {
-	db, err := database.Open(ctx, opts.DBPath)
-	if err != nil {
-		return err
-	}
-	defer db.Close()
-
-	cache, err := database.OpenCache(ctx, opts.CachePath, 1)
-	if err != nil {
-		return err
-	}
-	defer cache.Close()
-	slog.Info("using databases", "output", opts.DBPath, "pwnedcache", opts.CachePath)
-
-	found, err := filter.Open(opts.FilterPath, opts.CachePath)
-	switch {
-	case errors.Is(err, os.ErrNotExist):
-		slog.Warn("no filter found; every candidate will hit the hashes table - build one with 'buildfilter'",
-			"path", opts.FilterPath)
-		found = nil
-	case errors.Is(err, filter.ErrStale):
-		return fmt.Errorf("filter %q is stale; rebuild it with 'buildfilter'", opts.FilterPath)
-	case err != nil:
-		return err
-	default:
-		defer found.Close()
-		slog.Info("using filter", "path", opts.FilterPath, "elements", found.NumEntries, "blocks", found.NumBlocks)
-	}
-
-	writer := db.NewBatchWriter()
-	defer func() {
-		if cerr := writer.Close(); cerr != nil && err == nil {
-			err = cerr
-		}
-	}()
-
-	chk := &checker.Checker{Writer: writer, Cache: cache, Filter: found}
+// Run checks every password in the word lists, recording those found in the
+// breach corpus along with their breach counts.
+func Run(ctx context.Context, chk *checker.Checker, opts Options) error {
 	prog := &progress.Progress{}
-	rep := progress.StartReporter(opts.Progress, prog.ReportTo(opts.ConsoleLog, opts.FileLog, found != nil))
+	rep := progress.StartReporter(opts.Progress, prog.ReportTo(opts.ConsoleLog, opts.FileLog, chk.Filter != nil))
 	defer rep.StopAndReport()
 
 	for _, file := range opts.Files {

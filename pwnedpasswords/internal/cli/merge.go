@@ -1,10 +1,12 @@
 package cli
 
 import (
+	"log/slog"
 	"time"
 
 	"github.com/spf13/cobra"
 
+	"local.dev/pwnedpasswords/internal/database"
 	"local.dev/pwnedpasswords/internal/export"
 	"local.dev/pwnedpasswords/internal/progress"
 )
@@ -22,8 +24,15 @@ func newMergeCmd(r *root) *cobra.Command {
 				return err
 			}
 			defer logs.close()
-			return export.Merge(cmd.Context(), export.MergeOptions{
-				DBPath:     r.databasePath,
+
+			db, err := database.Open(cmd.Context(), r.databasePath)
+			if err != nil {
+				return err
+			}
+			defer db.Close()
+			slog.Info("using database", "path", r.databasePath)
+
+			return export.Merge(cmd.Context(), db, export.MergeOptions{
 				Files:      args,
 				Stdin:      cmd.InOrStdin(),
 				Progress:   progressInterval,

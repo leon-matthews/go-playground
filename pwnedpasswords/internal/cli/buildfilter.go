@@ -6,6 +6,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"local.dev/pwnedpasswords/internal/buildfilter"
+	"local.dev/pwnedpasswords/internal/database"
 )
 
 // newBuildFilterCmd builds the "buildfilter" sub-command.
@@ -32,7 +33,14 @@ func newBuildFilterCmd(r *root) *cobra.Command {
 				return err
 			}
 			defer logs.close()
-			return buildfilter.Run(cmd.Context(), buildfilter.Options{
+
+			cache, err := database.OpenCache(cmd.Context(), r.pwnedcachePath, 1)
+			if err != nil {
+				return err
+			}
+			defer cache.Close()
+
+			return buildfilter.Run(cmd.Context(), cache, buildfilter.Options{
 				CachePath:  r.pwnedcachePath,
 				FilterPath: filterPath,
 				Preset:     preset,

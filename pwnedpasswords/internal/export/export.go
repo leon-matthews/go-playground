@@ -21,7 +21,6 @@ import (
 
 // Options carries the resolved command-line settings.
 type Options struct {
-	DBPath   string
 	Top      int
 	Format   string
 	Progress time.Duration
@@ -37,13 +36,7 @@ type denylistEntry struct {
 
 // Run writes passwords for the chosen format: text and json emit the top-N
 // denylist by breach count, while csv streams the whole table for Merge.
-func Run(ctx context.Context, out io.Writer, opts Options) error {
-	db, err := database.OpenReadOnly(ctx, opts.DBPath)
-	if err != nil {
-		return err
-	}
-	defer db.Close()
-
+func Run(ctx context.Context, out io.Writer, db *database.DB, opts Options) error {
 	switch opts.Format {
 	case "csv":
 		return exportCSV(ctx, out, opts.ConsoleLog, db, opts.Progress)

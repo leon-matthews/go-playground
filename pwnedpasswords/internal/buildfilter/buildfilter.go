@@ -36,7 +36,7 @@ var (
 
 // Options carries the resolved command-line settings.
 type Options struct {
-	CachePath  string
+	CachePath  string // Fingerprinted into the filter, so a later change marks it stale
 	FilterPath string
 	Preset     Preset
 	Progress   time.Duration
@@ -45,21 +45,15 @@ type Options struct {
 	FileLog    *slog.Logger // Matching structured progress records
 }
 
-// Run scans every hash in the pwnedcache database into a split-block Bloom
-// filter sized by the preset and writes it to disk.
+// Run scans every hash in the cache into a split-block Bloom filter sized by
+// the preset and writes it to disk.
 // It refuses to overwrite an existing filter file.
-func Run(ctx context.Context, opts Options) error {
+func Run(ctx context.Context, cache *database.Cache, opts Options) error {
 	if _, err := os.Stat(opts.FilterPath); err == nil {
 		return fmt.Errorf("filter %q already exists; remove it to rebuild", opts.FilterPath)
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-
-	cache, err := database.OpenCache(ctx, opts.CachePath, 1)
-	if err != nil {
-		return err
-	}
-	defer cache.Close()
 
 	built, err := filter.New(opts.Preset.Blocks, opts.Preset.Probes)
 	if err != nil {
