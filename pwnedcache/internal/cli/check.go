@@ -1,4 +1,4 @@
-package main
+package cli
 
 import (
 	"context"
@@ -8,9 +8,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
 	"strconv"
 	"text/tabwriter"
+
+	"github.com/alecthomas/kong"
 
 	"local.dev/pwnedcache/internal/database"
 	"local.dev/pwnedcache/internal/database/sqlite"
@@ -22,8 +23,8 @@ type checkCmd struct {
 }
 
 // Run prints how many times each password appears in the local database.
-func (c *checkCmd) Run(ctx context.Context, global *cli) error {
-	return runCheck(ctx, os.Stdout, global.Database, c.Passwords)
+func (c *checkCmd) Run(ctx context.Context, kctx *kong.Context, global *root) error {
+	return runCheck(ctx, kctx.Stdout, global.Database, c.Passwords)
 }
 
 // runCheck prints a table reporting how many times each password appears in

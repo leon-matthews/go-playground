@@ -1,9 +1,10 @@
-package main
+package cli
 
 import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"time"
@@ -16,40 +17,51 @@ const logPath = "pwnedcache.log"
 
 // logging holds the loggers built by setupLogging.
 type logging struct {
+	all     *slog.Logger // Both handlers; also installed as the slog default
 	console *slog.Logger // Friendly, human-readable console output
 	file    *slog.Logger // Structured NDJSON records
 	logFile *os.File     // Backing file, closed by Close
 }
 
-// setupLogging installs a fan-out slog default that writes every log to both a
-// colourised console handler on stderr and an NDJSON file handler on
-// pwnedcache.log, truncated each time it is called.
+// newConsoleHandler builds the colourised, human-readable handler writing to w.
+// The -v flag raises its level to debug.
+func newConsoleHandler(w io.Writer, verbose bool) slog.Handler {
+	level := charminglog.InfoLevel
+	if verbose {
+		level = charminglog.DebugLevel
+	}
+	return charminglog.NewWithOptions(w, charminglog.Options{
+		Level:           level,
+		ReportTimestamp: true,
+		TimeFormat:      time.Kitchen,
+	})
+}
+
+// setupLogging installs a fan-out slog default that writes every log to both
+// the given console handler and an NDJSON file handler on pwnedcache.log,
+// truncated each time it is called.
 // Progress reporting uses the returned loggers to send friendly text to the
 // console and the matching structured record to the file. The -v flag raises
-// the level to debug. Only long-running commands set up logging; interactive
-// ones leave the log file alone.
-func setupLogging(verbose bool) (logging, error) {
-	consoleLevel, fileLevel := charminglog.InfoLevel, slog.LevelInfo
+// the file's level to debug. Only long-running commands set up logging;
+// interactive ones leave the log file alone.
+func setupLogging(console slog.Handler, verbose bool) (logging, error) {
+	fileLevel := slog.LevelInfo
 	if verbose {
-		consoleLevel, fileLevel = charminglog.DebugLevel, slog.LevelDebug
+		fileLevel = slog.LevelDebug
 	}
 
 	logFile, err := os.Create(logPath)
 	if err != nil {
 		return logging{}, fmt.Errorf("creating %s: %w", logPath, err)
 	}
-
-	console := charminglog.NewWithOptions(os.Stderr, charminglog.Options{
-		Level:           consoleLevel,
-		ReportTimestamp: true,
-		TimeFormat:      time.Kitchen,
-	})
 	file := slog.NewJSONHandler(logFile, &slog.HandlerOptions{Level: fileLevel})
 
 	// Incidental logs go to both; progress is routed explicitly by the reporter
-	slog.SetDefault(slog.New(fanout{console, file}))
+	all := slog.New(fanout{console, file})
+	slog.SetDefault(all)
 
 	return logging{
+		all:     all,
 		console: slog.New(console),
 		file:    slog.New(file),
 		logFile: logFile,
