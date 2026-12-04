@@ -39,7 +39,8 @@ type BatchWriter struct {
 }
 
 // NewBatchWriter returns a writer with a running flusher that ages out batches.
-// The caller must call Close to commit the final batch and stop the flusher.
+// The caller must call Close to commit the final batch and stop the flusher,
+// before closing the database.
 func (d *DB) NewBatchWriter() *BatchWriter {
 	b := &BatchWriter{
 		db:   d.db,
@@ -98,7 +99,7 @@ func (b *BatchWriter) write(query func(*sqlite.Queries) (int64, error)) (int64, 
 	return changed, nil
 }
 
-// Close stops the flusher, commits any pending batch, and truncates the WAL.
+// Close stops the flusher and commits any pending batch.
 func (b *BatchWriter) Close() error {
 	close(b.stop)
 	<-b.done
@@ -114,8 +115,7 @@ func (b *BatchWriter) Close() error {
 	if err := b.commitLocked(); err != nil {
 		return b.recordErr(err)
 	}
-	_, err := b.db.ExecContext(context.Background(), "PRAGMA wal_checkpoint(TRUNCATE)")
-	return err
+	return nil
 }
 
 // flushLoop commits the open batch once it has aged past batchMaxAge.

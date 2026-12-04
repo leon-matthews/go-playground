@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"errors"
 	"log/slog"
 	"time"
 
@@ -18,7 +19,7 @@ func newMergeCmd(r *root) *cobra.Command {
 		Use:   "merge <file.csv>...",
 		Short: "Merge CSVs of passwords and counts, skipping any already present",
 		Args:  cobra.MinimumNArgs(1),
-		RunE: func(cmd *cobra.Command, args []string) error {
+		RunE: func(cmd *cobra.Command, args []string) (err error) {
 			logs, err := setupLogging(cmd.ErrOrStderr(), r.verbose)
 			if err != nil {
 				return err
@@ -29,7 +30,7 @@ func newMergeCmd(r *root) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			defer db.Close()
+			defer func() { err = errors.Join(err, db.Close()) }()
 			slog.Info("using database", "path", r.databasePath)
 
 			return export.Merge(cmd.Context(), db, export.MergeOptions{

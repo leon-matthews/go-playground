@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"iter"
 	"net/url"
+	"strings"
 
 	// Registers the "sqlite" driver with database/sql.
 	_ "modernc.org/sqlite"
@@ -143,8 +144,9 @@ type Password struct {
 
 // A DB is a handle on a pwnedpasswords database.
 type DB struct {
-	db      *sql.DB
-	queries *sqlite.Queries
+	db       *sql.DB
+	queries  *sqlite.Queries
+	writable bool
 }
 
 // Open opens the writable pwnedpasswords database, creating it if needed.
@@ -162,7 +164,7 @@ func Open(ctx context.Context, path string) (*DB, error) {
 		db.Close()
 		return nil, fmt.Errorf("applying schema: %w", err)
 	}
-	return &DB{db: db, queries: sqlite.New(db)}, nil
+	return &DB{db: db, queries: sqlite.New(db), writable: true}, nil
 }
 
 // OpenReadOnly opens an existing pwnedpasswords database for reading only.
@@ -175,8 +177,34 @@ func OpenReadOnly(ctx context.Context, path string) (*DB, error) {
 }
 
 // Close closes the database.
+// Close any batch writer first, as its open batch would block the close.
 func (d *DB) Close() error {
-	return d.db.Close()
+	if !d.writable {
+		return d.db.Close()
+	}
+
+	// Leaving WAL mode checkpoints and deletes the -wal file, so a later
+	// read-only connection has no wal-index to rebuild and leaves no files of
+	// its own behind. Run even after an interrupt, so no context is taken.
+	err := leaveWALMode(context.Background(), d.db)
+	if closeErr := d.db.Close(); closeErr != nil {
+		err = errors.Join(err, fmt.Errorf("closing database: %w", closeErr))
+	}
+	return err
+}
+
+// leaveWALMode switches the database back to a rollback journal.
+func leaveWALMode(ctx context.Context, db *sql.DB) error {
+	var mode string
+	if err := db.QueryRowContext(ctx, "PRAGMA journal_mode=DELETE").Scan(&mode); err != nil {
+		return fmt.Errorf("leaving WAL mode: %w", err)
+	}
+
+	// A switch another connection blocks reports the mode kept, without erroring
+	if !strings.EqualFold(mode, "delete") {
+		return fmt.Errorf("leaving WAL mode: journal_mode is %q", mode)
+	}
+	return nil
 }
 
 // Top returns up to n of the most-breached passwords, most-breached first.

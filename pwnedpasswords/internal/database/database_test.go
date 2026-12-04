@@ -193,3 +193,70 @@ func TestOpenReadOnly(t *testing.T) {
 		assert.Error(t, writer.Close())
 	})
 }
+
+func TestClose(t *testing.T) {
+	ctx := context.Background()
+
+	// journalMode reports the journal mode the open database is in
+	journalMode := func(t *testing.T, db *DB) string {
+		t.Helper()
+		var mode string
+		require.NoError(t, db.db.QueryRowContext(ctx, "PRAGMA journal_mode").Scan(&mode))
+		return mode
+	}
+
+	t.Run("no WAL files are left behind", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "test.db")
+		db, err := Open(ctx, path)
+		require.NoError(t, err)
+		assert.Equal(t, "wal", journalMode(t, db))
+		store(t, db, Password{"hunter2", 42})
+		require.NoError(t, db.Close())
+		assert.NoFileExists(t, path+"-wal")
+		assert.NoFileExists(t, path+"-shm")
+
+		// The committed row survived the checkpoint the mode switch performs
+		db, err = OpenReadOnly(ctx, path)
+		require.NoError(t, err)
+		assert.Equal(t, "delete", journalMode(t, db))
+		top, err := db.Top(ctx, 1)
+		require.NoError(t, err)
+		assert.Equal(t, []Password{{"hunter2", 42}}, top)
+		require.NoError(t, db.Close())
+
+		// A read-only connection to a rollback-journal database creates neither
+		assert.NoFileExists(t, path+"-wal")
+		assert.NoFileExists(t, path+"-shm")
+	})
+
+	t.Run("reopening to write returns to WAL mode", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "test.db")
+		db, err := Open(ctx, path)
+		require.NoError(t, err)
+		require.NoError(t, db.Close())
+
+		db, err = Open(ctx, path)
+		require.NoError(t, err)
+		defer db.Close()
+		assert.Equal(t, "wal", journalMode(t, db))
+	})
+
+	t.Run("switches mode after an interrupted write", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "test.db")
+		db, err := Open(ctx, path)
+		require.NoError(t, err)
+
+		writer := db.NewBatchWriter()
+		_, err = writer.Upsert(ctx, "keepme", 5)
+		require.NoError(t, err)
+		cancelled, cancel := context.WithCancel(ctx)
+		cancel()
+		_, err = writer.Upsert(cancelled, "dropme", 9)
+		require.ErrorIs(t, err, context.Canceled)
+		require.NoError(t, writer.Close())
+
+		require.NoError(t, db.Close())
+		assert.NoFileExists(t, path+"-wal")
+		assert.NoFileExists(t, path+"-shm")
+	})
+}
