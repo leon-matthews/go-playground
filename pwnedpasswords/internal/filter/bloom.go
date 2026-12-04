@@ -20,9 +20,7 @@ type SHA1Hash [20]byte
 //
 // Each element maps to a single 512-bit block (one cache line) and sets a tunable
 // number of probe bits spread round-robin across the block's eight 64-bit words. A
-// query therefore touches exactly one cache line. Each probe's bit is chosen by
-// multiply-shift hashing the digest against that probe's fixed salt, so every
-// probe draws on the whole digest rather than a handful of low bits.
+// query therefore touches exactly one cache line.
 //
 // A built filter is immutable: [SplitBlockBloom.Contains] only reads, so any
 // number of goroutines may query it concurrently without synchronisation.
@@ -102,9 +100,9 @@ func BlocksForBytes(size uint64) uint64 {
 
 // Add inserts a hash, counting it in NumEntries.
 //
-// Find the right block and set b.probes of its bits.
 // Warning: not safe for concurrent use.
 func (b *SplitBlockBloom) Add(hash SHA1Hash) {
+	// Find the hash's block, then set b.probes of its bits across the eight words
 	base, masks := locate(hash, b.mask, b.probes)
 	for i := range wordsPerBlock {
 		b.blocks[base+uint64(i)] |= masks[i]
@@ -125,7 +123,7 @@ func (b *SplitBlockBloom) Contains(hash SHA1Hash) bool {
 		}
 	}
 
-	// If all bits from mask are set, it's entry PROBABLY exists
+	// If all bits from mask are set, the entry PROBABLY exists
 	return true
 }
 
@@ -164,6 +162,7 @@ func locate(hash SHA1Hash, mask uint64, probes int) (base uint64, masks [wordsPe
 	// blockHash & mask means blockHash % NumBlocks because mask = NumBlocks - 1
 	base = (blockHash & mask) * wordsPerBlock
 
+	// Every probe hashes the same seed, digest bytes 8 to 15, with its own salt
 	for j := range probes {
 		bit := (seed * probeSalts[j]) >> (64 - wordIndexBits)
 		masks[j&(wordsPerBlock-1)] |= uint64(1) << bit

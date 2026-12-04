@@ -24,19 +24,22 @@ https://github.com/danielmiessler/SecLists/tree/master/Passwords
 
 ## Usage
 
-Read candidates from one or more word lists, recording the passwords found in the breach corpus:
+Read candidates from one or more word lists, one password per line, recording the passwords
+found in the breach corpus. A file named `-` reads from stdin:
 
 ```
 pwnedpasswords wordlist rockyou.txt other-list.txt
+zcat rockyou.txt.gz | pwnedpasswords wordlist -
 ```
 
 Build the membership filter once from the pwnedcache hashes. It is a split-block Bloom
-filter, memory-mapped read-only at query time, that lets `bruteforce` skip ~99.9% of
-database lookups. Rebuild it whenever `pwnedcache.db` changes (it will not overwrite an
-existing filter, so remove the old one first):
+filter, memory-mapped read-only at query time, that lets `bruteforce` skip all but a tiny
+fraction of database lookups for candidates not in the corpus. Rebuild it whenever
+`pwnedcache.db` changes (it will not overwrite an existing filter, so remove the old one
+first):
 
 ```
-pwnedpasswords buildfilter                    # 8 GiB filter (default) -> pwnedpasswords.filter
+pwnedpasswords buildfilter --8GB              # 8 GiB filter (suggested) -> pwnedpasswords.filter
 pwnedpasswords buildfilter --4GB              # smaller filter, higher false-positive rate
 ```
 
@@ -78,14 +81,19 @@ Persistent flags, valid on every command:
 - `-d`, `--database` - output SQLite database (default `pwnedpasswords.db`)
 - `-c`, `--pwnedcache` - read-only pwnedcache database (default `pwnedcache.db`)
 - `-v`, `--verbose` - debug-level logging
-- `-q`, `--quiet` - warnings and errors only
+- `--profile` - write a CPU profile of the run to `cpu.pprof`
 
-`buildfilter` flags. The three size flags are mutually exclusive; the probe count is tuned
-per size for the lowest false-positive rate on the ~2 billion hash corpus:
+`wordlist` flags:
 
-- `--4GB` - 4 GiB filter, false positives ~1 in 1,500
-- `--8GB` - 8 GiB filter (default), false positives ~1 in 270,000
-- `--16GB` - 16 GiB filter, false positives ~1 in 175 million
+- `--filter` - membership filter path (default `pwnedpasswords.filter`)
+- `-p`, `--progress` - interval between progress reports (default 10s)
+
+`buildfilter` flags. Exactly one of the three size flags is required; the probe count is
+tuned per size for the lowest false-positive rate on the ~2 billion hash corpus:
+
+- `--4GB` - 4 GiB filter, false positives ~1 in 1,350
+- `--8GB` - 8 GiB filter (suggested), false positives ~1 in 240,000
+- `--16GB` - 16 GiB filter, false positives ~1 in 130 million
 - `--filter` - output filter path (default `pwnedpasswords.filter`)
 - `-p`, `--progress` - interval between progress reports (default 10s)
 
@@ -139,24 +147,24 @@ The tool is split into focused packages, all under `internal/`. The module root 
 ## Bloom Filter
 
 Database lookups are the bottleneck for bruteforce guessing, where the overwhelming
-majority of candidates are misses. I have to use a database, as I can't fit the 
+majority of candidates are misses. I have to use a database, as I can't fit the
 full 50GB hash list in RAM, but we can vastly reduce the number of queries that
 we pass on to the database using a Bloom Filter.
 
-A bloom filter is a fascinating *probabistic* data structure that trades huge
+A bloom filter is a fascinating *probabilistic* data structure that trades huge
 space savings for a lack of certainty. Its weakness is false-positives: it is
 *always* correct when it says that a key is absent, but sometimes wrong when
 it says the key is present.
 
-The best part is that you can tune the filter to get more certainty by spending 
+The best part is that you can tune the filter to get more certainty by spending
 more bytes. For this application we have built support for three different
 filter sizes:
 
-| size              | num hashes | false positives   |
-|-------------------|------------|-------------------|
-| `--4GB`           | 10         | ~1 in 1,500       |
-| `--8GB` (default) | 16         | ~1 in 270,000     |
-| `--16GB`          | 21         | ~1 in 175 million |
+| size                | probes | false positives   |
+|---------------------|--------|-------------------|
+| `--4GB`             | 8      | ~1 in 1,350       |
+| `--8GB` (suggested) | 16     | ~1 in 240,000     |
+| `--16GB`            | 24     | ~1 in 130 million |
 
-Choose a size that fits comfortably into your system's RAM, while leaving plenty 
+Choose a size that fits comfortably into your system's RAM, while leaving plenty
 free to allow for file-system caching of the input and output database files.

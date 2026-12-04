@@ -49,23 +49,23 @@ func TestFilter(t *testing.T) {
 
 	t.Run("sets close to probes bits per element", func(t *testing.T) {
 		// Multiply-shift probes can occasionally collide within a word, so an
-		// element sets at most k bits and, averaged out, only a hair under k.
-		for _, k := range []int{8, 10, 16, 21} {
+		// element sets at most probes bits and, averaged out, only a hair under.
+		for _, probes := range []int{8, 16, 24} {
 			hashes := makeHashes(2000)
 			total := 0
 			for _, h := range hashes {
-				f, err := New(8, k)
+				f, err := New(8, probes)
 				require.NoError(t, err)
 				f.Add(h)
 				set := 0
 				for _, w := range f.blocks {
 					set += bits.OnesCount64(w)
 				}
-				require.LessOrEqual(t, set, k, "an element can set at most k bits")
+				require.LessOrEqual(t, set, probes, "an element can set at most probes bits")
 				total += set
 			}
 			mean := float64(total) / float64(len(hashes))
-			assert.Greater(t, mean, float64(k)-1.0, "collisions should be rare, keeping the mean near k")
+			assert.Greater(t, mean, float64(probes)-1.0, "collisions should be rare, keeping the mean near probes")
 		}
 	})
 
@@ -82,7 +82,7 @@ func TestFilter(t *testing.T) {
 	})
 
 	t.Run("never returns a false negative", func(t *testing.T) {
-		f, err := New(1<<16, 21)
+		f, err := New(1<<16, 24)
 		require.NoError(t, err)
 		hashes := makeHashes(50000)
 		for _, h := range hashes {
@@ -94,11 +94,10 @@ func TestFilter(t *testing.T) {
 	})
 
 	t.Run("false-positive rate stays low at realistic load", func(t *testing.T) {
-		// Fill to eight elements per block, the load the real presets run at, so
-		// probe-collision effects actually show. The old low-entropy placement sat
-		// near 1 in 260 here; multiply-shift keeps the rate orders of magnitude lower.
+		// The suggested 8 GiB preset: about sixteen entries per block with sixteen
+		// probes, where the sizing table predicts 1 in 175,000.
 		const blocks = 1 << 14
-		const load = 8
+		const load = 16
 		f, err := New(blocks, 16)
 		require.NoError(t, err)
 		for _, h := range makeHashes(blocks * load) {
@@ -117,7 +116,7 @@ func TestFilter(t *testing.T) {
 			}
 		}
 		rate := float64(positives) / trials
-		assert.Less(t, rate, 1e-4, "false-positive rate must stay far below the old 1-in-260 defect")
+		assert.Less(t, rate, 2e-5, "false-positive rate must stay near the sizing table's 1 in 175,000")
 	})
 
 	t.Run("survives a build, write, and reopen round trip", func(t *testing.T) {

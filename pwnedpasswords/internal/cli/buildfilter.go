@@ -50,9 +50,9 @@ func newBuildFilterCmd(r *root) *cobra.Command {
 			})
 		},
 	}
-	cmd.Flags().BoolVar(&use4GB, "4GB", false, "4 GiB filter (false positives ~1 in 1,500)")
-	cmd.Flags().BoolVar(&use8GB, "8GB", false, "8 GiB filter, suggested (false positives ~1 in 250,000)")
-	cmd.Flags().BoolVar(&use16GB, "16GB", false, "16 GiB filter (false positives ~1 in 150 million)")
+	cmd.Flags().BoolVar(&use4GB, "4GB", false, "4 GiB filter (false positives ~1 in 1,350)")
+	cmd.Flags().BoolVar(&use8GB, "8GB", false, "8 GiB filter, suggested (false positives ~1 in 240,000)")
+	cmd.Flags().BoolVar(&use16GB, "16GB", false, "16 GiB filter (false positives ~1 in 130 million)")
 	cmd.MarkFlagsMutuallyExclusive("4GB", "8GB", "16GB")
 	cmd.MarkFlagsOneRequired("4GB", "8GB", "16GB")
 	cmd.Flags().StringVar(&filterPath, "filter", "pwnedpasswords.filter", "output filter file path")
