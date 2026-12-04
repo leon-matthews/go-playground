@@ -6,11 +6,8 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha1"
-	"database/sql"
-	"errors"
 
 	"local.dev/pwnedpasswords/internal/database"
-	"local.dev/pwnedpasswords/internal/database/sqlite"
 	"local.dev/pwnedpasswords/internal/filter"
 	"local.dev/pwnedpasswords/internal/progress"
 )
@@ -20,7 +17,7 @@ import (
 // A nil Filter means every candidate is looked up in the hashes table directly.
 type Checker struct {
 	Writer *database.BatchWriter
-	Cache  *sqlite.Queries
+	Cache  *database.Cache
 	Filter *filter.Filter
 }
 
@@ -38,12 +35,12 @@ func (c *Checker) Check(ctx context.Context, t *progress.Tally, candidate []byte
 
 	t.HashQueries++
 	// Clone only on the rare filter hit; passing sum[:] would escape sum every call.
-	count, err := c.Cache.GetHashCount(ctx, bytes.Clone(sum[:]))
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil
-	}
+	count, found, err := c.Cache.Count(ctx, bytes.Clone(sum[:]))
 	if err != nil {
 		return err
+	}
+	if !found {
+		return nil
 	}
 
 	password := string(candidate)

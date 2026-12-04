@@ -7,7 +7,7 @@ import (
 	"sync"
 	"time"
 
-	"local.dev/pwnedpasswords/internal/database/sqlite"
+	"local.dev/pwnedpasswords/internal/database/internal/sqlite"
 )
 
 // Batch commit thresholds: an open batch is committed once it reaches batchMaxRows
@@ -20,7 +20,7 @@ const (
 	batchTick    = 5 * time.Second
 )
 
-// BatchWriter groups password upserts into transactions, committing when a batch
+// BatchWriter groups password writes into transactions, committing when a batch
 // fills or ages out and checkpointing the WAL after each commit so it stays
 // bounded. Its methods are safe for concurrent use by the bruteforce workers; the
 // mutex serialises the single write connection that autocommit relied on before.
@@ -40,9 +40,9 @@ type BatchWriter struct {
 
 // NewBatchWriter returns a writer with a running flusher that ages out batches.
 // The caller must call Close to commit the final batch and stop the flusher.
-func NewBatchWriter(db *sql.DB) *BatchWriter {
+func (d *DB) NewBatchWriter() *BatchWriter {
 	b := &BatchWriter{
-		db:   db,
+		db:   d.db,
 		stop: make(chan struct{}),
 		done: make(chan struct{}),
 	}
@@ -50,11 +50,25 @@ func NewBatchWriter(db *sql.DB) *BatchWriter {
 	return b
 }
 
-// Upsert records one password, opening a batch if none is in progress and
-// committing once the batch is full. It returns the rows changed, exactly as
-// [sqlite.Queries.UpsertPassword] reports, so callers keep their found/changed
-// accounting unchanged.
+// Upsert records one password with its count, replacing any count already stored.
+// It returns 1 if the row was added or its count changed, and 0 otherwise.
 func (b *BatchWriter) Upsert(ctx context.Context, password string, count int64) (int64, error) {
+	return b.write(func(q *sqlite.Queries) (int64, error) {
+		return q.UpsertPassword(ctx, sqlite.UpsertPasswordParams{Password: password, Count: count})
+	})
+}
+
+// Insert records one password with its count, unless the password is already stored.
+// It returns 1 if the row was added, and 0 if it was already present.
+func (b *BatchWriter) Insert(ctx context.Context, password string, count int64) (int64, error) {
+	return b.write(func(q *sqlite.Queries) (int64, error) {
+		return q.InsertPassword(ctx, sqlite.InsertPasswordParams{Password: password, Count: count})
+	})
+}
+
+// write runs one query inside the open batch, opening a batch if none is in
+// progress and committing once the batch is full. It returns the rows changed.
+func (b *BatchWriter) write(query func(*sqlite.Queries) (int64, error)) (int64, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.err != nil {
@@ -71,7 +85,7 @@ func (b *BatchWriter) Upsert(ctx context.Context, password string, count int64) 
 		b.tx, b.q, b.rows, b.open = tx, sqlite.New(tx), 0, time.Now()
 	}
 
-	changed, err := b.q.UpsertPassword(ctx, sqlite.UpsertPasswordParams{Password: password, Count: count})
+	changed, err := query(b.q)
 	if err != nil {
 		return 0, b.recordErr(err)
 	}

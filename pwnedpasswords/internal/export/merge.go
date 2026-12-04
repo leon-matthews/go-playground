@@ -2,7 +2,6 @@ package export
 
 import (
 	"context"
-	"database/sql"
 	"encoding/csv"
 	"errors"
 	"fmt"
@@ -17,13 +16,8 @@ import (
 	"github.com/dustin/go-humanize"
 
 	"local.dev/pwnedpasswords/internal/database"
-	"local.dev/pwnedpasswords/internal/database/sqlite"
 	"local.dev/pwnedpasswords/internal/progress"
 )
-
-// Commit the merge in batches this size, checkpointing the WAL after each, so a
-// large restore neither holds one giant transaction nor lets the WAL grow unbounded.
-const mergeBatchRows = 10_000
 
 // mergeCounters tallies a merge run. Its fields are atomic because the reporter
 // goroutine reads them while the merge loop updates them.
@@ -126,11 +120,18 @@ type MergeOptions struct {
 // skipped with a warning rather than aborting the run, so one bad line cannot
 // spoil a long restore.
 func Merge(ctx context.Context, opts MergeOptions) (err error) {
-	_, db, err := database.Open(ctx, opts.DBPath)
+	db, err := database.Open(ctx, opts.DBPath)
 	if err != nil {
 		return err
 	}
 	defer db.Close()
+
+	writer := db.NewBatchWriter()
+	defer func() {
+		if cerr := writer.Close(); cerr != nil && err == nil {
+			err = cerr
+		}
+	}()
 
 	inputs, closeInputs, err := openMergeInputs(opts.Files, opts.Stdin)
 	if err != nil {
@@ -142,9 +143,9 @@ func Merge(ctx context.Context, opts MergeOptions) (err error) {
 	rep := progress.StartReporter(opts.Progress, counters.reportTo(opts.ConsoleLog, opts.FileLog))
 	defer rep.StopAndReport()
 
-	// Writes use a cancellation-free context so an interrupt commits the rows read
-	// so far cleanly instead of tearing down the open transaction; the loops below
-	// honour ctx themselves, and merge is additive so a resumed run skips them.
+	// Writes use a cancellation-free context so the row in flight at an interrupt
+	// lands cleanly; the loops below honour ctx themselves, and closing the writer
+	// commits every row read so far. Merge is additive, so a rerun skips them.
 	dbCtx := context.WithoutCancel(ctx)
 
 	for _, in := range inputs {
@@ -153,7 +154,7 @@ func Merge(ctx context.Context, opts MergeOptions) (err error) {
 		}
 		slog.Info("merging CSV into database", "csv", in.name, "database", opts.DBPath)
 		before := counters.snapshot()
-		if err := mergeFile(ctx, dbCtx, db, &counters, in.reader); err != nil {
+		if err := mergeFile(ctx, dbCtx, writer, &counters, in.reader); err != nil {
 			return fmt.Errorf("merging %q: %w", in.name, err)
 		}
 		after := counters.snapshot()
@@ -163,9 +164,7 @@ func Merge(ctx context.Context, opts MergeOptions) (err error) {
 			"skipped_existing", after.skipped-before.skipped,
 			"skipped_malformed", after.malformed-before.malformed)
 	}
-
-	_, err = db.ExecContext(dbCtx, "PRAGMA wal_checkpoint(TRUNCATE)")
-	return err
+	return nil
 }
 
 // mergeInput pairs an opened reader with a display name for logging and errors.
@@ -201,26 +200,15 @@ func openMergeInputs(paths []string, stdin io.Reader) (inputs []mergeInput, clos
 	return inputs, closeAll, nil
 }
 
-// mergeFile streams one CSV reader into the database, inserting each password not
+// mergeFile streams one CSV reader into the writer, inserting each password not
 // already present and folding its tallies into the shared counters.
 // Malformed rows are skipped with a warning rather than aborting.
-func mergeFile(ctx, dbCtx context.Context, db *sql.DB, counters *mergeCounters, input io.Reader) error {
+func mergeFile(ctx, dbCtx context.Context, writer *database.BatchWriter, counters *mergeCounters, input io.Reader) error {
 	reader := csv.NewReader(input)
 	reader.FieldsPerRecord = -1 // check the field count ourselves for a clearer message
 	reader.ReuseRecord = true
 
-	tx, queries, err := beginMergeBatch(dbCtx, db)
-	if err != nil {
-		return err
-	}
-	// Roll back an unfinished batch on any early return; the happy path clears tx.
-	defer func() {
-		if tx != nil {
-			_ = tx.Rollback()
-		}
-	}()
-
-	rowNum, batchRows := 0, 0
+	rowNum := 0
 	for {
 		record, rerr := reader.Read()
 		if errors.Is(rerr, io.EOF) {
@@ -243,28 +231,16 @@ func mergeFile(ctx, dbCtx context.Context, db *sql.DB, counters *mergeCounters, 
 			continue
 		}
 
-		changed, ierr := queries.InsertPassword(dbCtx, sqlite.InsertPasswordParams{Password: password, Count: count})
-		if ierr != nil {
-			return ierr
+		changed, err := writer.Insert(dbCtx, password, count)
+		if err != nil {
+			return err
 		}
 		if changed > 0 {
 			counters.recordMerged(password)
 		} else {
 			counters.recordSkipped(password)
 		}
-
-		if batchRows++; batchRows >= mergeBatchRows {
-			if tx, queries, err = commitMergeBatch(dbCtx, db, tx); err != nil {
-				return err
-			}
-			batchRows = 0
-		}
 	}
-
-	if err := tx.Commit(); err != nil {
-		return err
-	}
-	tx = nil
 	return nil
 }
 
@@ -283,25 +259,4 @@ func parseMergeRow(record []string) (password string, count int64, ok bool) {
 		return "", 0, false
 	}
 	return record[0], count, true
-}
-
-// beginMergeBatch opens a transaction and its bound queries for one batch.
-func beginMergeBatch(ctx context.Context, db *sql.DB) (*sql.Tx, *sqlite.Queries, error) {
-	tx, err := db.BeginTx(ctx, nil)
-	if err != nil {
-		return nil, nil, err
-	}
-	return tx, sqlite.New(tx), nil
-}
-
-// commitMergeBatch commits the current batch, checkpoints the WAL so it stays
-// bounded, and opens the next batch.
-func commitMergeBatch(ctx context.Context, db *sql.DB, tx *sql.Tx) (*sql.Tx, *sqlite.Queries, error) {
-	if err := tx.Commit(); err != nil {
-		return nil, nil, err
-	}
-	if _, err := db.ExecContext(ctx, "PRAGMA wal_checkpoint(PASSIVE)"); err != nil {
-		return nil, nil, err
-	}
-	return beginMergeBatch(ctx, db)
 }

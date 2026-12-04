@@ -34,17 +34,17 @@ type Options struct {
 // Run opens the databases, loads the filter if present, and records every
 // word-list password found in the breach corpus along with its breach count.
 func Run(ctx context.Context, opts Options) (err error) {
-	_, writeDB, err := database.Open(ctx, opts.DBPath)
+	db, err := database.Open(ctx, opts.DBPath)
 	if err != nil {
 		return err
 	}
-	defer writeDB.Close()
+	defer db.Close()
 
-	cacheQueries, cacheDB, err := database.OpenRO(ctx, opts.CachePath, 1)
+	cache, err := database.OpenCache(ctx, opts.CachePath, 1)
 	if err != nil {
 		return err
 	}
-	defer cacheDB.Close()
+	defer cache.Close()
 	slog.Info("using databases", "output", opts.DBPath, "pwnedcache", opts.CachePath)
 
 	found, err := filter.Open(opts.FilterPath, opts.CachePath)
@@ -62,14 +62,14 @@ func Run(ctx context.Context, opts Options) (err error) {
 		slog.Info("using filter", "path", opts.FilterPath, "elements", found.NumEntries, "blocks", found.NumBlocks)
 	}
 
-	writer := database.NewBatchWriter(writeDB)
+	writer := db.NewBatchWriter()
 	defer func() {
 		if cerr := writer.Close(); cerr != nil && err == nil {
 			err = cerr
 		}
 	}()
 
-	chk := &checker.Checker{Writer: writer, Cache: cacheQueries, Filter: found}
+	chk := &checker.Checker{Writer: writer, Cache: cache, Filter: found}
 	prog := &progress.Progress{}
 	rep := progress.StartReporter(opts.Progress, prog.ReportTo(opts.ConsoleLog, opts.FileLog, found != nil))
 	defer rep.StopAndReport()

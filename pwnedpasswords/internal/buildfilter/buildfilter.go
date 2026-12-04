@@ -4,7 +4,6 @@ package buildfilter
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -56,11 +55,11 @@ func Run(ctx context.Context, opts Options) error {
 		return err
 	}
 
-	_, cacheDB, err := database.OpenRO(ctx, opts.CachePath, 1)
+	cache, err := database.OpenCache(ctx, opts.CachePath, 1)
 	if err != nil {
 		return err
 	}
-	defer cacheDB.Close()
+	defer cache.Close()
 
 	built, err := filter.New(opts.Preset.Blocks, opts.Preset.Probes)
 	if err != nil {
@@ -74,7 +73,7 @@ func Run(ctx context.Context, opts Options) error {
 		"probes", opts.Preset.Probes,
 		"size_gib", float64(opts.Preset.Blocks*64)/(1<<30))
 
-	count, err := scanIntoFilter(ctx, opts, cacheDB, built)
+	count, err := scanIntoFilter(ctx, opts, cache, built)
 	if err != nil {
 		return err
 	}
@@ -92,21 +91,14 @@ func Run(ctx context.Context, opts Options) error {
 
 // scanIntoFilter streams every hash from the cache into the filter, reporting
 // progress on interval and a scan summary when done. It returns the hash count.
-func scanIntoFilter(ctx context.Context, opts Options, cacheDB *sql.DB, built *filter.Filter) (int64, error) {
-	rows, err := cacheDB.QueryContext(ctx, "SELECT hash FROM hashes")
-	if err != nil {
-		return 0, err
-	}
-	defer rows.Close()
-
+func scanIntoFilter(ctx context.Context, opts Options, cache *database.Cache, built *filter.Filter) (int64, error) {
 	prog := &buildProgress{start: time.Now()}
 	rep := progress.StartReporter(opts.Progress, prog.reportTo(opts.ConsoleLog, opts.FileLog))
 	defer rep.StopAndReport()
 
 	var count int64
-	var hash sql.RawBytes // aliases the driver's row buffer; consumed before the next Scan
-	for rows.Next() {
-		if err := rows.Scan(&hash); err != nil {
+	for hash, err := range cache.Hashes(ctx) {
+		if err != nil {
 			return count, err
 		}
 		built.Add(filter.SHA1Hash(hash))
@@ -114,9 +106,6 @@ func scanIntoFilter(ctx context.Context, opts Options, cacheDB *sql.DB, built *f
 		if count%progress.FlushEvery == 0 {
 			prog.added.Store(count)
 		}
-	}
-	if err := rows.Err(); err != nil {
-		return count, err
 	}
 	prog.added.Store(count)
 	return count, nil

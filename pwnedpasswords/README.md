@@ -130,8 +130,9 @@ The tool is split into focused packages, all under `internal/`. The module root 
 - `export/` - writes denylists (text, JSON, CSV) and merges a CSV dump back in.
 - `filter/` - the split-block Bloom filter: the in-memory structure plus its on-disk,
   memory-mapped format.
-- `database/` - opens the read-only pwnedcache and writable output SQLite stores and
-  batches password upserts; `database/sqlite/` holds the sqlc-generated queries.
+- `database/` - owns all the SQL: a read-only `Cache` handle on the pwnedcache hashes, and a
+  `DB` handle on the output passwords with a batch writer for upserts and inserts. The
+  sqlc-generated queries in `database/internal/sqlite/` can only be imported by `database`.
 - `progress/` - running totals shared by the scanning commands, and the periodic
   progress/summary reporter.
 

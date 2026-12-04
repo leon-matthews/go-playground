@@ -4,7 +4,6 @@ package export
 
 import (
 	"context"
-	"database/sql"
 	"encoding/csv"
 	"encoding/json"
 	"fmt"
@@ -17,7 +16,6 @@ import (
 	"github.com/dustin/go-humanize"
 
 	"local.dev/pwnedpasswords/internal/database"
-	"local.dev/pwnedpasswords/internal/database/sqlite"
 	"local.dev/pwnedpasswords/internal/progress"
 )
 
@@ -40,7 +38,7 @@ type denylistEntry struct {
 // Run writes passwords for the chosen format: text and json emit the top-N
 // denylist by breach count, while csv streams the whole table for Merge.
 func Run(ctx context.Context, out io.Writer, opts Options) error {
-	queries, db, err := database.OpenRO(ctx, opts.DBPath, 1)
+	db, err := database.OpenReadOnly(ctx, opts.DBPath)
 	if err != nil {
 		return err
 	}
@@ -50,7 +48,7 @@ func Run(ctx context.Context, out io.Writer, opts Options) error {
 	case "csv":
 		return exportCSV(ctx, out, opts.ConsoleLog, db, opts.Progress)
 	case "text", "json":
-		rows, err := queries.TopPasswords(ctx, int64(opts.Top))
+		rows, err := db.Top(ctx, opts.Top)
 		if err != nil {
 			return err
 		}
@@ -64,7 +62,7 @@ func Run(ctx context.Context, out io.Writer, opts Options) error {
 }
 
 // exportText writes one password per line.
-func exportText(out io.Writer, rows []sqlite.Password) error {
+func exportText(out io.Writer, rows []database.Password) error {
 	for _, row := range rows {
 		if _, err := fmt.Fprintln(out, row.Password); err != nil {
 			return err
@@ -74,7 +72,7 @@ func exportText(out io.Writer, rows []sqlite.Password) error {
 }
 
 // exportJSON writes the rows as an indented array of password/count objects.
-func exportJSON(out io.Writer, rows []sqlite.Password) error {
+func exportJSON(out io.Writer, rows []database.Password) error {
 	entries := make([]denylistEntry, len(rows))
 	for i, row := range rows {
 		entries[i] = denylistEntry{Password: row.Password, Count: row.Count}
@@ -90,31 +88,20 @@ func exportJSON(out io.Writer, rows []sqlite.Password) error {
 // back exactly. The dump is unordered: merge ignores order, so skipping the sort
 // keeps it a plain table scan. Progress goes to the console only, leaving CSV the
 // sole occupant of out.
-func exportCSV(ctx context.Context, out io.Writer, console *slog.Logger, db *sql.DB, interval time.Duration) error {
-	rows, err := db.QueryContext(ctx, "SELECT password, count FROM passwords")
-	if err != nil {
-		return err
-	}
-	defer rows.Close()
-
+func exportCSV(ctx context.Context, out io.Writer, console *slog.Logger, db *database.DB, interval time.Duration) error {
 	var counters exportCounters
 	rep := progress.StartReporter(interval, counters.reportTo(console))
 	defer rep.StopAndReport()
 
 	writer := csv.NewWriter(out)
-	var password string
-	var count int64
-	for rows.Next() {
-		if err := rows.Scan(&password, &count); err != nil {
+	for row, err := range db.Passwords(ctx) {
+		if err != nil {
 			return err
 		}
-		if err := writer.Write([]string{password, strconv.FormatInt(count, 10)}); err != nil {
+		if err := writer.Write([]string{row.Password, strconv.FormatInt(row.Count, 10)}); err != nil {
 			return err
 		}
-		counters.record(password)
-	}
-	if err := rows.Err(); err != nil {
-		return err
+		counters.record(row.Password)
 	}
 	writer.Flush()
 	return writer.Error()
