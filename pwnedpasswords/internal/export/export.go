@@ -26,7 +26,9 @@ type Options struct {
 	DBPath   string
 	Top      int
 	Format   string
-	Interval time.Duration
+	Progress time.Duration
+
+	ConsoleLog *slog.Logger // Friendly progress lines
 }
 
 // denylistEntry is one row of JSON denylist output.
@@ -37,7 +39,7 @@ type denylistEntry struct {
 
 // Run writes passwords for the chosen format: text and json emit the top-N
 // denylist by breach count, while csv streams the whole table for Merge.
-func Run(ctx context.Context, out io.Writer, console *slog.Logger, opts Options) error {
+func Run(ctx context.Context, out io.Writer, opts Options) error {
 	queries, db, err := database.OpenRO(ctx, opts.DBPath, 1)
 	if err != nil {
 		return err
@@ -46,7 +48,7 @@ func Run(ctx context.Context, out io.Writer, console *slog.Logger, opts Options)
 
 	switch opts.Format {
 	case "csv":
-		return exportCSV(ctx, out, console, db, opts.Interval)
+		return exportCSV(ctx, out, opts.ConsoleLog, db, opts.Progress)
 	case "text", "json":
 		rows, err := queries.TopPasswords(ctx, int64(opts.Top))
 		if err != nil {

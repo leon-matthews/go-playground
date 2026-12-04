@@ -15,7 +15,6 @@ import (
 	"local.dev/pwnedpasswords/internal/checker"
 	"local.dev/pwnedpasswords/internal/database"
 	"local.dev/pwnedpasswords/internal/filter"
-	"local.dev/pwnedpasswords/internal/logging"
 	"local.dev/pwnedpasswords/internal/progress"
 )
 
@@ -52,6 +51,9 @@ type Options struct {
 	Workers    int
 	Progress   time.Duration
 	Checkpoint time.Duration
+
+	ConsoleLog *slog.Logger // Friendly progress lines
+	FileLog    *slog.Logger // Matching structured progress records
 }
 
 // AlphabetForLevel returns the candidate character set for a level.
@@ -74,7 +76,7 @@ func AlphabetForLevel(level int) ([]byte, error) {
 
 // Run opens the databases, loads the filter if present, and runs the parallel
 // bruteforce; without a filter it falls back to a slow serial scan.
-func Run(ctx context.Context, logs logging.Logging, opts Options) (err error) {
+func Run(ctx context.Context, opts Options) (err error) {
 	workers := opts.Workers
 	if workers < 1 {
 		workers = runtime.NumCPU()
@@ -122,7 +124,7 @@ func Run(ctx context.Context, logs logging.Logging, opts Options) (err error) {
 
 	chk := &checker.Checker{Writer: writer, Cache: cacheQueries, Filter: found}
 	prog := &progress.Progress{}
-	rep := progress.StartReporter(opts.Progress, prog.ReportTo(logs.Console, logs.File, found != nil))
+	rep := progress.StartReporter(opts.Progress, prog.ReportTo(opts.ConsoleLog, opts.FileLog, found != nil))
 	defer rep.StopAndReport()
 
 	cpPath, err := resumeFilePath()

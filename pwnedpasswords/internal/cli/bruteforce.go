@@ -10,7 +10,6 @@ import (
 	"github.com/spf13/cobra"
 
 	"local.dev/pwnedpasswords/internal/bruteforce"
-	"local.dev/pwnedpasswords/internal/logging"
 )
 
 const bruteforceUsage = "Generate candidate passwords in order and record breach matches"
@@ -34,16 +33,17 @@ func newBruteforceCmd(r *root) *cobra.Command {
 		Short: bruteforceUsage,
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			logs, err := logging.Setup(cmd.ErrOrStderr(), r.verbose)
+			logs, err := setupLogging(cmd.ErrOrStderr(), r.verbose)
 			if err != nil {
 				return err
 			}
-			defer logs.LogFile.Close()
+			defer logs.close()
 			opts, err := resolveBruteforceOptions(cmd, r, f)
 			if err != nil {
 				return err
 			}
-			return bruteforce.Run(cmd.Context(), logs, opts)
+			opts.ConsoleLog, opts.FileLog = logs.console, logs.file
+			return bruteforce.Run(cmd.Context(), opts)
 		},
 	}
 	cmd.Flags().IntVarP(&f.level, "alphabet", "a", 0,

@@ -5,7 +5,6 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"local.dev/pwnedpasswords/internal/logging"
 	"local.dev/pwnedpasswords/internal/wordlist"
 )
 
@@ -18,18 +17,20 @@ func newWordlistCmd(r *root) *cobra.Command {
 		Short: "Read candidates from given word-list",
 		Args:  cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			logs, err := logging.Setup(cmd.ErrOrStderr(), r.verbose)
+			logs, err := setupLogging(cmd.ErrOrStderr(), r.verbose)
 			if err != nil {
 				return err
 			}
-			defer logs.LogFile.Close()
-			return wordlist.Run(cmd.Context(), logs, wordlist.Options{
+			defer logs.close()
+			return wordlist.Run(cmd.Context(), wordlist.Options{
 				DBPath:     r.databasePath,
 				CachePath:  r.pwnedcachePath,
 				FilterPath: filterPath,
 				Progress:   progressInterval,
 				Files:      args,
 				Stdin:      cmd.InOrStdin(),
+				ConsoleLog: logs.console,
+				FileLog:    logs.file,
 			})
 		},
 	}

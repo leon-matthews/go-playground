@@ -6,7 +6,6 @@ import (
 	"github.com/spf13/cobra"
 
 	"local.dev/pwnedpasswords/internal/export"
-	"local.dev/pwnedpasswords/internal/logging"
 	"local.dev/pwnedpasswords/internal/progress"
 )
 
@@ -18,12 +17,19 @@ func newMergeCmd(r *root) *cobra.Command {
 		Short: "Merge CSVs of passwords and counts, skipping any already present",
 		Args:  cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			logs, err := logging.Setup(cmd.ErrOrStderr(), r.verbose)
+			logs, err := setupLogging(cmd.ErrOrStderr(), r.verbose)
 			if err != nil {
 				return err
 			}
-			defer logs.LogFile.Close()
-			return export.Merge(cmd.Context(), logs, r.databasePath, args, cmd.InOrStdin(), progressInterval)
+			defer logs.close()
+			return export.Merge(cmd.Context(), export.MergeOptions{
+				DBPath:     r.databasePath,
+				Files:      args,
+				Stdin:      cmd.InOrStdin(),
+				Progress:   progressInterval,
+				ConsoleLog: logs.console,
+				FileLog:    logs.file,
+			})
 		},
 	}
 	cmd.Flags().DurationVarP(&progressInterval, "progress", "p", progress.DefaultInterval,

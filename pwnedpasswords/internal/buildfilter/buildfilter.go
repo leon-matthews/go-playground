@@ -17,7 +17,6 @@ import (
 
 	"local.dev/pwnedpasswords/internal/database"
 	"local.dev/pwnedpasswords/internal/filter"
-	"local.dev/pwnedpasswords/internal/logging"
 	"local.dev/pwnedpasswords/internal/progress"
 )
 
@@ -36,23 +35,34 @@ var (
 	Preset16GB = Preset{filter.BlocksForBytes(16 << 30), 24}
 )
 
+// Options carries the resolved command-line settings.
+type Options struct {
+	CachePath  string
+	FilterPath string
+	Preset     Preset
+	Progress   time.Duration
+
+	ConsoleLog *slog.Logger // Friendly progress lines
+	FileLog    *slog.Logger // Matching structured progress records
+}
+
 // Run scans every hash in the pwnedcache database into a split-block Bloom
-// filter sized by preset and writes it to disk. It refuses to overwrite an
-// existing filter file.
-func Run(ctx context.Context, logs logging.Logging, cachePath, filterPath string, preset Preset, interval time.Duration) error {
-	if _, err := os.Stat(filterPath); err == nil {
-		return fmt.Errorf("filter %q already exists; remove it to rebuild", filterPath)
+// filter sized by the preset and writes it to disk.
+// It refuses to overwrite an existing filter file.
+func Run(ctx context.Context, opts Options) error {
+	if _, err := os.Stat(opts.FilterPath); err == nil {
+		return fmt.Errorf("filter %q already exists; remove it to rebuild", opts.FilterPath)
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
 
-	_, cacheDB, err := database.OpenRO(ctx, cachePath, 1)
+	_, cacheDB, err := database.OpenRO(ctx, opts.CachePath, 1)
 	if err != nil {
 		return err
 	}
 	defer cacheDB.Close()
 
-	built, err := filter.New(preset.Blocks, preset.Probes)
+	built, err := filter.New(opts.Preset.Blocks, opts.Preset.Probes)
 	if err != nil {
 		return err
 	}
@@ -60,29 +70,29 @@ func Run(ctx context.Context, logs logging.Logging, cachePath, filterPath string
 	debug.SetGCPercent(10)
 
 	slog.Info("building filter",
-		"blocks", preset.Blocks,
-		"probes", preset.Probes,
-		"size_gib", float64(preset.Blocks*64)/(1<<30))
+		"blocks", opts.Preset.Blocks,
+		"probes", opts.Preset.Probes,
+		"size_gib", float64(opts.Preset.Blocks*64)/(1<<30))
 
-	count, err := scanIntoFilter(ctx, logs, cacheDB, built, interval)
+	count, err := scanIntoFilter(ctx, opts, cacheDB, built)
 	if err != nil {
 		return err
 	}
 
 	slog.Info("writing filter",
 		"elements", count,
-		"bits_per_element", float64(preset.Blocks*512)/float64(count),
-		"path", filterPath)
-	if err := built.Write(filterPath, cachePath); err != nil {
+		"bits_per_element", float64(opts.Preset.Blocks*512)/float64(count),
+		"path", opts.FilterPath)
+	if err := built.Write(opts.FilterPath, opts.CachePath); err != nil {
 		return err
 	}
-	slog.Info("filter complete", "elements", count, "path", filterPath)
+	slog.Info("filter complete", "elements", count, "path", opts.FilterPath)
 	return nil
 }
 
 // scanIntoFilter streams every hash from the cache into the filter, reporting
 // progress on interval and a scan summary when done. It returns the hash count.
-func scanIntoFilter(ctx context.Context, logs logging.Logging, cacheDB *sql.DB, built *filter.Filter, interval time.Duration) (int64, error) {
+func scanIntoFilter(ctx context.Context, opts Options, cacheDB *sql.DB, built *filter.Filter) (int64, error) {
 	rows, err := cacheDB.QueryContext(ctx, "SELECT hash FROM hashes")
 	if err != nil {
 		return 0, err
@@ -90,7 +100,7 @@ func scanIntoFilter(ctx context.Context, logs logging.Logging, cacheDB *sql.DB, 
 	defer rows.Close()
 
 	prog := &buildProgress{start: time.Now()}
-	rep := progress.StartReporter(interval, prog.reportTo(logs.Console, logs.File))
+	rep := progress.StartReporter(opts.Progress, prog.reportTo(opts.ConsoleLog, opts.FileLog))
 	defer rep.StopAndReport()
 
 	var count int64

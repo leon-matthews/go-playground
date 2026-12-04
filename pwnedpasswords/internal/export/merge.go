@@ -18,7 +18,6 @@ import (
 
 	"local.dev/pwnedpasswords/internal/database"
 	"local.dev/pwnedpasswords/internal/database/sqlite"
-	"local.dev/pwnedpasswords/internal/logging"
 	"local.dev/pwnedpasswords/internal/progress"
 )
 
@@ -109,27 +108,38 @@ func humanMergeProgress(kind string, read, merged, skipped, malformed int64, sam
 	return line
 }
 
+// MergeOptions carries the resolved command-line settings for [Merge].
+type MergeOptions struct {
+	DBPath   string
+	Files    []string
+	Stdin    io.Reader // Read in place of a file named "-"
+	Progress time.Duration
+
+	ConsoleLog *slog.Logger // Friendly progress lines
+	FileLog    *slog.Logger // Matching structured progress records
+}
+
 // Merge streams one or more CSVs of "password,count" rows into the output
 // database, inserting each password that is not already present and leaving
 // existing counts untouched. Every input is opened up front so a bad path fails
 // before any heavy work begins. A path of "-" reads from stdin. Malformed rows are
 // skipped with a warning rather than aborting the run, so one bad line cannot
 // spoil a long restore.
-func Merge(ctx context.Context, logs logging.Logging, dbPath string, csvPaths []string, stdin io.Reader, interval time.Duration) (err error) {
-	_, db, err := database.Open(ctx, dbPath)
+func Merge(ctx context.Context, opts MergeOptions) (err error) {
+	_, db, err := database.Open(ctx, opts.DBPath)
 	if err != nil {
 		return err
 	}
 	defer db.Close()
 
-	inputs, closeInputs, err := openMergeInputs(csvPaths, stdin)
+	inputs, closeInputs, err := openMergeInputs(opts.Files, opts.Stdin)
 	if err != nil {
 		return err
 	}
 	defer closeInputs()
 
 	var counters mergeCounters
-	rep := progress.StartReporter(interval, counters.reportTo(logs.Console, logs.File))
+	rep := progress.StartReporter(opts.Progress, counters.reportTo(opts.ConsoleLog, opts.FileLog))
 	defer rep.StopAndReport()
 
 	// Writes use a cancellation-free context so an interrupt commits the rows read
@@ -141,7 +151,7 @@ func Merge(ctx context.Context, logs logging.Logging, dbPath string, csvPaths []
 		if ctx.Err() != nil {
 			break
 		}
-		slog.Info("merging CSV into database", "csv", in.name, "database", dbPath)
+		slog.Info("merging CSV into database", "csv", in.name, "database", opts.DBPath)
 		before := counters.snapshot()
 		if err := mergeFile(ctx, dbCtx, db, &counters, in.reader); err != nil {
 			return fmt.Errorf("merging %q: %w", in.name, err)

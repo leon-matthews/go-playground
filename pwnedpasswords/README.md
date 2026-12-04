@@ -117,8 +117,9 @@ per size for the lowest false-positive rate on the ~2 billion hash corpus:
 The tool is split into focused packages, all under `internal/`. The module root holds only
 `main.go`, which hands the arguments and standard streams to `cli.Run`.
 
-- `cli/` - the command line: a cobra builder per sub-command that parses flags and calls
-  into one of the library packages below, which do the real work.
+- `cli/` - the command line: a cobra builder per sub-command that parses flags, sets up
+  the dual console-and-file logging, and calls into one of the library packages below,
+  which do the real work.
 
 - `checker/` - the shared core: hash a candidate, consult the filter, look any hit up in
   the `hashes` table, and record a match in the output database.
@@ -133,7 +134,6 @@ The tool is split into focused packages, all under `internal/`. The module root 
   batches password upserts; `database/sqlite/` holds the sqlc-generated queries.
 - `progress/` - running totals shared by the scanning commands, and the periodic
   progress/summary reporter.
-- `logging/` - the dual console-and-file logger setup.
 
 ## Bloom Filter
 

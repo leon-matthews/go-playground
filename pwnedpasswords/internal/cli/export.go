@@ -6,7 +6,6 @@ import (
 	"github.com/spf13/cobra"
 
 	"local.dev/pwnedpasswords/internal/export"
-	"local.dev/pwnedpasswords/internal/logging"
 	"local.dev/pwnedpasswords/internal/progress"
 )
 
@@ -20,13 +19,13 @@ func newExportCmd(r *root) *cobra.Command {
 		Short: "Write the most-breached passwords as a denylist",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			return export.Run(cmd.Context(), cmd.OutOrStdout(), logging.NewConsoleLogger(cmd.ErrOrStderr(), r.verbose),
-				export.Options{
-					DBPath:   r.databasePath,
-					Top:      top,
-					Format:   format,
-					Interval: progressInterval,
-				})
+			return export.Run(cmd.Context(), cmd.OutOrStdout(), export.Options{
+				DBPath:     r.databasePath,
+				Top:        top,
+				Format:     format,
+				Progress:   progressInterval,
+				ConsoleLog: newConsoleLogger(cmd.ErrOrStderr(), r.verbose),
+			})
 		},
 	}
 	cmd.Flags().IntVarP(&top, "top", "n", 1000, "number of passwords to write (ignored by csv)")

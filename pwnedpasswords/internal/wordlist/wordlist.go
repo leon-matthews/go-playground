@@ -15,7 +15,6 @@ import (
 	"local.dev/pwnedpasswords/internal/checker"
 	"local.dev/pwnedpasswords/internal/database"
 	"local.dev/pwnedpasswords/internal/filter"
-	"local.dev/pwnedpasswords/internal/logging"
 	"local.dev/pwnedpasswords/internal/progress"
 )
 
@@ -27,11 +26,14 @@ type Options struct {
 	Progress   time.Duration
 	Files      []string
 	Stdin      io.Reader // Read in place of a file named "-"
+
+	ConsoleLog *slog.Logger // Friendly progress lines
+	FileLog    *slog.Logger // Matching structured progress records
 }
 
 // Run opens the databases, loads the filter if present, and records every
 // word-list password found in the breach corpus along with its breach count.
-func Run(ctx context.Context, logs logging.Logging, opts Options) (err error) {
+func Run(ctx context.Context, opts Options) (err error) {
 	_, writeDB, err := database.Open(ctx, opts.DBPath)
 	if err != nil {
 		return err
@@ -69,7 +71,7 @@ func Run(ctx context.Context, logs logging.Logging, opts Options) (err error) {
 
 	chk := &checker.Checker{Writer: writer, Cache: cacheQueries, Filter: found}
 	prog := &progress.Progress{}
-	rep := progress.StartReporter(opts.Progress, prog.ReportTo(logs.Console, logs.File, found != nil))
+	rep := progress.StartReporter(opts.Progress, prog.ReportTo(opts.ConsoleLog, opts.FileLog, found != nil))
 	defer rep.StopAndReport()
 
 	for _, file := range opts.Files {
