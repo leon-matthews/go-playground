@@ -10,12 +10,13 @@ code generator which produces "fully type-safe idiomatic Go code" from SQL.
 
     $ go install github.com/sqlc-dev/sqlc/cmd/sqlc@latest
 
-In our case, it reads the `schema.sql` and `queries.sql` files and produces
-the `database/sqlite` package.
+In our case, it reads the `schema.sql` and `query.sql` files and produces the
+`internal/sqlite` package. Being internal, only the `database` package can import it, which
+keeps all of the SQL behind the `database.DB` handle.
 
     $ cd internal/database
     $ ls
-    query.sql schema.sql sqlc.yaml sqlite/
+    internal/ query.sql schema.sql sqlc.yaml
     $ sqlc generate
-    $ ls sqlite/
+    $ ls internal/sqlite/
     db.go  models.go  query.sql.go

@@ -1,4 +1,4 @@
-package pwned
+package mirror
 
 import (
 	"testing"

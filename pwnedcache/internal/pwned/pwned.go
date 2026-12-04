@@ -1,18 +1,13 @@
-// Package pwned downloads and maintains a local copy of the Have I Been Pwned password database.
+// Package pwned speaks to the Pwned Passwords service of Have I Been Pwned.
 // https://haveibeenpwned.com/Passwords
 //
-// Downloading the entire database is free, and does not require an access key,
-// so please use good manners. Over a million HTTP requests are required!
-//
-// The database does not contain actual users' passwords. Instead, it stores
-// the SHA1 cryptographic hash of each password, plus the count of times that
+// The service does not hold actual users' passwords. Instead, it holds the
+// SHA-1 cryptographic hash of each password, plus the count of times that
 // password has appeared in a security breach. These hash lists are grouped by
-// a 5-character hexadecimal prefix - which is why a million requests are
-// needed, as 16^5 = 1,048,576.
+// a 5-character hexadecimal prefix, so 16^5 = 1,048,576 lists cover them all.
 //
-// A mapping between prefixes and HTTP ETags is maintained so that a local
-// database can be efficiently updated, downloading only hash lists that have
-// been changed since the last update.
+// The package provides the prefix vocabulary, a parser for the hash list
+// format, and a [Client] that fetches hash lists from the range API.
 package pwned
 
 import (
@@ -56,6 +51,13 @@ func (p Prefix) HashRange() (lower, upper []byte, err error) {
 		return nil, nil, fmt.Errorf("prefix %q is not hexadecimal: %w", p, err)
 	}
 	return lower, upper, nil
+}
+
+// PrefixOf returns the prefix of the hash list that holds the given SHA-1 hash.
+// The hash must be at least 3 bytes long, so a full 20-byte hash always suffices.
+func PrefixOf(sha1 []byte) Prefix {
+	const prefixBytes = (prefixLength + 1) / 2
+	return Prefix(hex.EncodeToString(sha1[:prefixBytes])[:prefixLength])
 }
 
 // Index returns the prefix's position in the dense keyspace, from 0 to PrefixCount-1.

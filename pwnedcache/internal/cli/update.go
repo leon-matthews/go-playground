@@ -16,6 +16,7 @@ import (
 	"github.com/alecthomas/kong"
 
 	"local.dev/pwnedcache/internal/database"
+	"local.dev/pwnedcache/internal/mirror"
 	"local.dev/pwnedcache/internal/pwned"
 )
 
@@ -41,25 +42,27 @@ func (c *updateCmd) Run(ctx context.Context, kctx *kong.Context, global *root, l
 		"verbose", global.Verbose,
 	)
 
-	queries, db, err := database.Open(ctx, global.Database)
+	db, err := database.Open(ctx, global.Database)
 	if err != nil {
 		return err
 	}
 
 	// Leaving WAL mode is housekeeping, so a failure warns rather than fails
 	defer func() {
-		if err := database.Close(ctx, db); err != nil {
+		if err := db.Close(ctx); err != nil {
 			slog.Warn("closing database", "error", err)
 		}
 	}()
 
-	downloader := pwned.NewDownloader(db, queries)
-	downloader.Concurrency = c.Concurrency
-	downloader.Limit = c.Limit
-	downloader.Progress = c.Progress
-	downloader.MaxRetries = c.Retries
-	downloader.ConsoleLog = logs.console
-	downloader.FileLog = logs.file
+	client := pwned.NewClient()
+	client.MaxRetries = c.Retries
+
+	updater := mirror.NewUpdater(client, db)
+	updater.Concurrency = c.Concurrency
+	updater.Limit = c.Limit
+	updater.Progress = c.Progress
+	updater.ConsoleLog = logs.console
+	updater.FileLog = logs.file
 
 	if c.Profile {
 		stopProfile, err := startProfile(kctx.Stderr, "cpu.pprof")
@@ -101,7 +104,7 @@ func (c *updateCmd) Run(ctx context.Context, kctx *kong.Context, global *root, l
 		ctx = runCtx
 	}
 
-	err = downloader.Run(ctx)
+	err = updater.Run(ctx)
 	if errors.Is(err, context.Canceled) {
 		slog.Warn("interrupted, progress saved")
 		return nil

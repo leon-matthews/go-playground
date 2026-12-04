@@ -1,10 +1,12 @@
 package pwned_test
 
 import (
+	"crypto/sha1"
 	"slices"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"local.dev/pwnedcache/internal/pwned"
 )
@@ -67,6 +69,27 @@ func TestPrefixIndex(t *testing.T) {
 			_, err := bad.Index()
 			assert.Error(t, err)
 		}
+	})
+}
+
+func TestPrefixOf(t *testing.T) {
+	cases := map[string]pwned.Prefix{
+		"password123": "cbfda", // Matches SHA-1 as printed by sha1sum
+		"":            "da39a",
+	}
+	for password, want := range cases {
+		t.Run(password, func(t *testing.T) {
+			hash := sha1.Sum([]byte(password))
+			assert.Equal(t, want, pwned.PrefixOf(hash[:]))
+		})
+	}
+
+	t.Run("agrees with HashRange", func(t *testing.T) {
+		hash := sha1.Sum([]byte("correct horse battery staple"))
+		lower, upper, err := pwned.PrefixOf(hash[:]).HashRange()
+		require.NoError(t, err)
+		assert.LessOrEqual(t, string(lower), string(hash[:]))
+		assert.GreaterOrEqual(t, string(upper), string(hash[:]))
 	})
 }
 
