@@ -12,6 +12,11 @@ import (
 )
 
 // Exit codes returned by Run.
+//
+// Unlike pwnedcache, usage errors share exitFailure rather than getting a code of
+// their own. Kong reports every usage error from one parse step, but Cobra raises
+// them from flag parsing, argument checks, flag groups, and command lookup alike,
+// so telling them apart would take more code than the distinction is worth.
 const (
 	exitSuccess = 0
 	exitFailure = 1
