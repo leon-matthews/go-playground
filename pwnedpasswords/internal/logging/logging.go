@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"time"
@@ -22,37 +23,37 @@ type Logging struct {
 	LogFile *os.File     // Backing file, for the caller to close
 }
 
-// newConsoleHandler builds the colourised charm handler on stderr, at debug
-// level when verbose. It backs both the full logging fan-out and the
-// console-only logger read-only commands use for progress.
-func newConsoleHandler(verbose bool) *charmlog.Logger {
+// newConsoleHandler builds the colourised charm handler on w, at debug level
+// when verbose. It backs both the full logging fan-out and the console-only
+// logger read-only commands use for progress.
+func newConsoleHandler(w io.Writer, verbose bool) *charmlog.Logger {
 	level := charmlog.InfoLevel
 	if verbose {
 		level = charmlog.DebugLevel
 	}
-	return charmlog.NewWithOptions(os.Stderr, charmlog.Options{
+	return charmlog.NewWithOptions(w, charmlog.Options{
 		Level:           level,
 		ReportTimestamp: true,
 		TimeFormat:      time.Kitchen,
 	})
 }
 
-// NewConsoleLogger returns a console-only logger on stderr.
+// NewConsoleLogger returns a console-only logger on w.
 //
 // Read-only commands such as export report progress through it, so they never
 // open or truncate the run log the way a write command does.
-func NewConsoleLogger(verbose bool) *slog.Logger {
-	return slog.New(newConsoleHandler(verbose))
+func NewConsoleLogger(w io.Writer, verbose bool) *slog.Logger {
+	return slog.New(newConsoleHandler(w, verbose))
 }
 
 // Setup installs a fan-out slog default that writes every log to both a
-// colourised console handler on stderr and an NDJSON file handler on
+// colourised console handler on console and an NDJSON file handler on
 // pwnedpasswords.log, truncated each run.
 //
 // Progress reporting uses the returned loggers to send friendly text to the
 // console and the matching structured record to the file. The -v flag raises
 // the level to debug.
-func Setup(verbose bool) (Logging, error) {
+func Setup(console io.Writer, verbose bool) (Logging, error) {
 	fileLevel := slog.LevelInfo
 	if verbose {
 		fileLevel = slog.LevelDebug
@@ -63,14 +64,14 @@ func Setup(verbose bool) (Logging, error) {
 		return Logging{}, fmt.Errorf("creating %s: %w", logPath, err)
 	}
 
-	console := newConsoleHandler(verbose)
+	consoleHandler := newConsoleHandler(console, verbose)
 	file := slog.NewJSONHandler(logFile, &slog.HandlerOptions{Level: fileLevel})
 
 	// Incidental logs go to both; progress is routed explicitly by the reporter
-	slog.SetDefault(slog.New(fanout{console, file}))
+	slog.SetDefault(slog.New(fanout{consoleHandler, file}))
 
 	return Logging{
-		Console: slog.New(console),
+		Console: slog.New(consoleHandler),
 		File:    slog.New(file),
 		LogFile: logFile,
 	}, nil

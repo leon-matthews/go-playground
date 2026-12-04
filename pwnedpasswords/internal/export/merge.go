@@ -112,16 +112,17 @@ func humanMergeProgress(kind string, read, merged, skipped, malformed int64, sam
 // Merge streams one or more CSVs of "password,count" rows into the output
 // database, inserting each password that is not already present and leaving
 // existing counts untouched. Every input is opened up front so a bad path fails
-// before any heavy work begins. Malformed rows are skipped with a warning rather
-// than aborting the run, so one bad line cannot spoil a long restore.
-func Merge(ctx context.Context, logs logging.Logging, dbPath string, csvPaths []string, interval time.Duration) (err error) {
+// before any heavy work begins. A path of "-" reads from stdin. Malformed rows are
+// skipped with a warning rather than aborting the run, so one bad line cannot
+// spoil a long restore.
+func Merge(ctx context.Context, logs logging.Logging, dbPath string, csvPaths []string, stdin io.Reader, interval time.Duration) (err error) {
 	_, db, err := database.Open(ctx, dbPath)
 	if err != nil {
 		return err
 	}
 	defer db.Close()
 
-	inputs, closeInputs, err := openMergeInputs(csvPaths)
+	inputs, closeInputs, err := openMergeInputs(csvPaths, stdin)
 	if err != nil {
 		return err
 	}
@@ -167,7 +168,7 @@ type mergeInput struct {
 // unreadable file fails in seconds rather than hours into a large run.
 // A path of "-" reads from stdin. The returned closer closes every real file,
 // leaving stdin alone; it also runs if a later open fails.
-func openMergeInputs(paths []string) (inputs []mergeInput, closeAll func(), err error) {
+func openMergeInputs(paths []string, stdin io.Reader) (inputs []mergeInput, closeAll func(), err error) {
 	var files []*os.File
 	closeAll = func() {
 		for _, f := range files {
@@ -176,7 +177,7 @@ func openMergeInputs(paths []string) (inputs []mergeInput, closeAll func(), err 
 	}
 	for _, path := range paths {
 		if path == "-" {
-			inputs = append(inputs, mergeInput{name: "stdin", reader: os.Stdin})
+			inputs = append(inputs, mergeInput{name: "stdin", reader: stdin})
 			continue
 		}
 		f, oerr := os.Open(path)

@@ -1,4 +1,4 @@
-package main
+package cli
 
 import (
 	"time"
@@ -10,7 +10,7 @@ import (
 )
 
 // newBuildFilterCmd builds the "buildfilter" sub-command.
-func newBuildFilterCmd() *cobra.Command {
+func newBuildFilterCmd(r *root) *cobra.Command {
 	var use4GB, use8GB, use16GB bool
 	var filterPath string
 	var progressInterval time.Duration
@@ -28,12 +28,12 @@ func newBuildFilterCmd() *cobra.Command {
 			case use16GB:
 				preset = buildfilter.Preset16GB
 			}
-			logs, err := logging.Setup(verbose)
+			logs, err := logging.Setup(cmd.ErrOrStderr(), r.verbose)
 			if err != nil {
 				return err
 			}
 			defer logs.LogFile.Close()
-			return buildfilter.Run(cmd.Context(), logs, pwnedcachePath, filterPath, preset, progressInterval)
+			return buildfilter.Run(cmd.Context(), logs, r.pwnedcachePath, filterPath, preset, progressInterval)
 		},
 	}
 	cmd.Flags().BoolVar(&use4GB, "4GB", false, "4 GiB filter (false positives ~1 in 1,500)")

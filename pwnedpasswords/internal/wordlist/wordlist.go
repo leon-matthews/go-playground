@@ -26,6 +26,7 @@ type Options struct {
 	FilterPath string
 	Progress   time.Duration
 	Files      []string
+	Stdin      io.Reader // Read in place of a file named "-"
 }
 
 // Run opens the databases, loads the filter if present, and records every
@@ -76,7 +77,7 @@ func Run(ctx context.Context, logs logging.Logging, opts Options) (err error) {
 			break
 		}
 		before := prog.Snapshot()
-		if err := importFile(ctx, chk, prog, file); err != nil {
+		if err := importFile(ctx, chk, prog, opts.Stdin, file); err != nil {
 			return fmt.Errorf("importing %q: %w", file, err)
 		}
 		after := prog.Snapshot()
@@ -98,9 +99,9 @@ const snippetBytes = 64
 // importFile streams one word list, running every non-empty line through the
 // checker and folding its counts into the shared progress.
 // Over-long lines are skipped with a warning rather than aborting the import.
-func importFile(ctx context.Context, chk *checker.Checker, prog *progress.Progress, path string) error {
+func importFile(ctx context.Context, chk *checker.Checker, prog *progress.Progress, stdin io.Reader, path string) error {
 	// A path of "-" reads the word list from stdin, which we must not close.
-	file := os.Stdin
+	file := stdin
 	if path != "-" {
 		f, err := os.Open(path)
 		if err != nil {

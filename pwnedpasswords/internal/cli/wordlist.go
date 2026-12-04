@@ -1,4 +1,4 @@
-package main
+package cli
 
 import (
 	"time"
@@ -10,7 +10,7 @@ import (
 )
 
 // newWordlistCmd builds the "wordlist" sub-command.
-func newWordlistCmd() *cobra.Command {
+func newWordlistCmd(r *root) *cobra.Command {
 	var filterPath string
 	var progressInterval time.Duration
 	cmd := &cobra.Command{
@@ -18,17 +18,18 @@ func newWordlistCmd() *cobra.Command {
 		Short: "Read candidates from given word-list",
 		Args:  cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			logs, err := logging.Setup(verbose)
+			logs, err := logging.Setup(cmd.ErrOrStderr(), r.verbose)
 			if err != nil {
 				return err
 			}
 			defer logs.LogFile.Close()
 			return wordlist.Run(cmd.Context(), logs, wordlist.Options{
-				DBPath:     databasePath,
-				CachePath:  pwnedcachePath,
+				DBPath:     r.databasePath,
+				CachePath:  r.pwnedcachePath,
 				FilterPath: filterPath,
 				Progress:   progressInterval,
 				Files:      args,
+				Stdin:      cmd.InOrStdin(),
 			})
 		},
 	}

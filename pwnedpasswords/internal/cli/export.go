@@ -1,4 +1,4 @@
-package main
+package cli
 
 import (
 	"time"
@@ -11,7 +11,7 @@ import (
 )
 
 // newExportCmd builds the "export" sub-command.
-func newExportCmd() *cobra.Command {
+func newExportCmd(r *root) *cobra.Command {
 	var top int
 	var format string
 	var progressInterval time.Duration
@@ -20,9 +20,9 @@ func newExportCmd() *cobra.Command {
 		Short: "Write the most-breached passwords as a denylist",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			return export.Run(cmd.Context(), cmd.OutOrStdout(), logging.NewConsoleLogger(verbose),
+			return export.Run(cmd.Context(), cmd.OutOrStdout(), logging.NewConsoleLogger(cmd.ErrOrStderr(), r.verbose),
 				export.Options{
-					DBPath:   databasePath,
+					DBPath:   r.databasePath,
 					Top:      top,
 					Format:   format,
 					Interval: progressInterval,

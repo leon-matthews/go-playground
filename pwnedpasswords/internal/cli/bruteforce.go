@@ -1,4 +1,4 @@
-package main
+package cli
 
 import (
 	"errors"
@@ -27,19 +27,19 @@ type bruteforceFlags struct {
 }
 
 // newBruteforceCmd builds the "bruteforce" sub-command.
-func newBruteforceCmd() *cobra.Command {
+func newBruteforceCmd(r *root) *cobra.Command {
 	var f bruteforceFlags
 	cmd := &cobra.Command{
 		Use:   "bruteforce",
 		Short: bruteforceUsage,
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			logs, err := logging.Setup(verbose)
+			logs, err := logging.Setup(cmd.ErrOrStderr(), r.verbose)
 			if err != nil {
 				return err
 			}
 			defer logs.LogFile.Close()
-			opts, err := resolveBruteforceOptions(cmd, f)
+			opts, err := resolveBruteforceOptions(cmd, r, f)
 			if err != nil {
 				return err
 			}
@@ -68,7 +68,7 @@ func newBruteforceCmd() *cobra.Command {
 // resolveBruteforceOptions builds the run options. With --resume it merges the
 // saved checkpoint, where an explicit flag overrides the file, which in turn
 // overrides the built-in default.
-func resolveBruteforceOptions(cmd *cobra.Command, f bruteforceFlags) (bruteforce.Options, error) {
+func resolveBruteforceOptions(cmd *cobra.Command, r *root, f bruteforceFlags) (bruteforce.Options, error) {
 	if f.checkpointInterval <= 0 {
 		return bruteforce.Options{}, fmt.Errorf("--checkpoint must be positive")
 	}
@@ -77,8 +77,8 @@ func resolveBruteforceOptions(cmd *cobra.Command, f bruteforceFlags) (bruteforce
 	}
 
 	opts := bruteforce.Options{
-		DBPath:     databasePath,
-		CachePath:  pwnedcachePath,
+		DBPath:     r.databasePath,
+		CachePath:  r.pwnedcachePath,
 		FilterPath: f.filterPath,
 		Level:      f.level,
 		Resume:     f.resumeFrom,

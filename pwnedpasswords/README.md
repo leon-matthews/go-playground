@@ -114,9 +114,11 @@ per size for the lowest false-positive rate on the ~2 billion hash corpus:
 
 ## Code layout
 
-The tool is split into focused packages. The module root holds only the CLI wiring - a
-cobra builder per sub-command that parses flags and calls into a library package. The real
-work lives in those packages, all under `internal/`:
+The tool is split into focused packages, all under `internal/`. The module root holds only
+`main.go`, which hands the arguments and standard streams to `cli.Run`.
+
+- `cli/` - the command line: a cobra builder per sub-command that parses flags and calls
+  into one of the library packages below, which do the real work.
 
 - `checker/` - the shared core: hash a candidate, consult the filter, look any hit up in
   the `hashes` table, and record a match in the output database.
