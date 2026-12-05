@@ -4,6 +4,11 @@ This repo is a collection of Go learning resources and Go projects that are
 just in the exploration stage. Code that has gestated for a while is expected
 to be production-ready.
 
+Each top-level folder is its own project or experiment. Work only in the project you were
+asked about, and leave every other module alone unless explicitly asked to change it, even
+for a repo-wide change such as a dependency upgrade. Mention other modules that would need
+the same change, but don't make it.
+
 
 ## Commands to validate Go code
 

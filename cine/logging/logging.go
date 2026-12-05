@@ -10,7 +10,7 @@ import (
 	"os"
 	"time"
 
-	charmlog "github.com/charmbracelet/log"
+	charmlog "charm.land/log/v2"
 )
 
 // Structured JSONL run log, truncated on each run.

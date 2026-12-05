@@ -22,7 +22,7 @@ import (
 	"syscall"
 	"time"
 
-	charmlog "github.com/charmbracelet/log"
+	charmlog "charm.land/log/v2"
 	"github.com/spf13/pflag"
 	"local.dev/ladders"
 )

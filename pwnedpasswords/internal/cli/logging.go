@@ -9,7 +9,7 @@ import (
 	"os"
 	"time"
 
-	charmlog "github.com/charmbracelet/log"
+	charmlog "charm.land/log/v2"
 )
 
 // Structured NDJSON run log, truncated on each run.
