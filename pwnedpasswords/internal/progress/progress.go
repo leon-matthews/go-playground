@@ -21,12 +21,12 @@ const FlushEvery = 1 << 14
 
 // Progress accumulates the running totals shared by the import and bruteforce
 // commands: filter lookups, hashes-table lookups, passwords found, and of those
-// the number that added or changed a row in the output database.
+// the number newly added to the output database.
 type Progress struct {
 	filterQueries atomic.Int64
 	hashQueries   atomic.Int64
 	found         atomic.Int64
-	changed       atomic.Int64
+	added         atomic.Int64
 	sample        atomic.Pointer[string] // most recent database hit, for display
 }
 
@@ -37,7 +37,7 @@ type Tally struct {
 	FilterQueries int64
 	HashQueries   int64
 	Found         int64
-	Changed       int64
+	Added         int64
 	Sample        string // most recent database hit since the last fold
 }
 
@@ -46,7 +46,7 @@ func (p *Progress) Add(t *Tally) {
 	p.filterQueries.Add(t.FilterQueries)
 	p.hashQueries.Add(t.HashQueries)
 	p.found.Add(t.Found)
-	p.changed.Add(t.Changed)
+	p.added.Add(t.Added)
 	if t.Sample != "" {
 		s := t.Sample
 		p.sample.Store(&s)
@@ -60,7 +60,7 @@ func (p *Progress) Snapshot() Tally {
 		FilterQueries: p.filterQueries.Load(),
 		HashQueries:   p.hashQueries.Load(),
 		Found:         p.found.Load(),
-		Changed:       p.changed.Load(),
+		Added:         p.added.Load(),
 	}
 	if s := p.sample.Load(); s != nil {
 		t.Sample = *s
@@ -126,7 +126,7 @@ func (p *Progress) ReportTo(console, file *slog.Logger, filtered bool) func(kind
 			"filter_queries", c.FilterQueries,
 			"hash_queries", c.HashQueries,
 			"found", c.Found,
-			"changed", c.Changed,
+			"added", c.Added,
 		)
 		// A tick rates against the previous tick; the summary averages over the run.
 		baseline, since := prev, now.Sub(prevAt)
@@ -146,13 +146,13 @@ func (p *Progress) ReportTo(console, file *slog.Logger, filtered bool) func(kind
 // elapsed time.
 func humanProgress(kind string, c, baseline Tally, since time.Duration, filtered bool) string {
 	line := fmt.Sprintf(
-		"%s candidates (%s/s) > %s db reads (%s/s) > %s writes (%s/s)",
+		"%s candidates (%s/s) > %s db reads (%s/s) > %s added (%s/s)",
 		humanize.Comma(candidateCount(c, filtered)),
 		humanize.Comma(perSecond(candidateCount(c, filtered)-candidateCount(baseline, filtered), since)),
 		humanize.Comma(c.HashQueries),
 		humanize.Comma(perSecond(c.HashQueries-baseline.HashQueries, since)),
-		humanize.Comma(c.Changed),
-		humanize.Comma(perSecond(c.Changed-baseline.Changed, since)),
+		humanize.Comma(c.Added),
+		humanize.Comma(perSecond(c.Added-baseline.Added, since)),
 	)
 	if kind == "summary" {
 		return fmt.Sprintf("Finished in %s: %s", since.Round(time.Second), line)

@@ -14,68 +14,53 @@ import (
 func TestBatchWriter(t *testing.T) {
 	ctx := context.Background()
 
-	t.Run("reports rows changed like a direct upsert", func(t *testing.T) {
+	// storedPassword reads back the password committed under hash
+	storedPassword := func(t *testing.T, db *DB, hash []byte) (string, error) {
+		t.Helper()
+		var password string
+		err := db.db.QueryRowContext(ctx, "SELECT password FROM passwords WHERE hash = ?", hash).Scan(&password)
+		return password, err
+	}
+
+	t.Run("reports whether each insert added a row", func(t *testing.T) {
 		db := openTemp(t)
 		bw := db.NewBatchWriter()
 
-		changed, err := bw.Upsert(ctx, "hunter2", 42)
+		added, err := bw.Insert(ctx, sum("hunter2"), "hunter2")
 		require.NoError(t, err)
-		assert.Equal(t, int64(1), changed, "new row")
+		assert.Equal(t, int64(1), added, "new row")
 
-		changed, err = bw.Upsert(ctx, "hunter2", 42)
+		added, err = bw.Insert(ctx, sum("hunter2"), "hunter2")
 		require.NoError(t, err)
-		assert.Equal(t, int64(0), changed, "same count changes nothing")
-
-		changed, err = bw.Upsert(ctx, "hunter2", 99)
-		require.NoError(t, err)
-		assert.Equal(t, int64(1), changed, "new count is a change")
+		assert.Equal(t, int64(0), added, "already present")
 
 		// A fresh query only sees the rows once close commits the open batch.
 		require.NoError(t, bw.Close())
-		var count, rows int64
-		require.NoError(t, db.db.QueryRowContext(ctx, "SELECT count FROM passwords WHERE password=?", "hunter2").Scan(&count))
-		assert.Equal(t, int64(99), count)
+		password, err := storedPassword(t, db, sum("hunter2"))
+		require.NoError(t, err)
+		assert.Equal(t, "hunter2", password)
+		var rows int64
 		require.NoError(t, db.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM passwords").Scan(&rows))
 		assert.Equal(t, int64(1), rows)
-	})
-
-	t.Run("insert leaves an existing count untouched", func(t *testing.T) {
-		db := openTemp(t)
-		bw := db.NewBatchWriter()
-
-		changed, err := bw.Insert(ctx, "hunter2", 42)
-		require.NoError(t, err)
-		assert.Equal(t, int64(1), changed, "new row")
-
-		changed, err = bw.Insert(ctx, "hunter2", 99)
-		require.NoError(t, err)
-		assert.Equal(t, int64(0), changed, "already present")
-
-		require.NoError(t, bw.Close())
-		var count int64
-		require.NoError(t, db.db.QueryRowContext(ctx, "SELECT count FROM passwords WHERE password=?", "hunter2").Scan(&count))
-		assert.Equal(t, int64(42), count)
 	})
 
 	t.Run("cancellation is not fatal and close still commits", func(t *testing.T) {
 		db := openTemp(t)
 		bw := db.NewBatchWriter()
 
-		_, err := bw.Upsert(ctx, "keepme", 5)
+		_, err := bw.Insert(ctx, sum("keepme"), "keepme")
 		require.NoError(t, err)
 
 		cctx, cancel := context.WithCancel(ctx)
 		cancel()
-		_, err = bw.Upsert(cctx, "dropme", 9)
+		_, err = bw.Insert(cctx, sum("dropme"), "dropme")
 		assert.ErrorIs(t, err, context.Canceled)
 
 		require.NoError(t, bw.Close())
-		var count int64
-		require.NoError(t, db.db.QueryRowContext(ctx, "SELECT count FROM passwords WHERE password=?", "keepme").Scan(&count))
-		assert.Equal(t, int64(5), count, "pre-cancellation row survives")
-
-		err = db.db.QueryRowContext(ctx, "SELECT count FROM passwords WHERE password=?", "dropme").Scan(&count)
-		assert.ErrorIs(t, err, sql.ErrNoRows, "cancelled upsert did not persist")
+		_, err = storedPassword(t, db, sum("keepme"))
+		assert.NoError(t, err, "pre-cancellation row survives")
+		_, err = storedPassword(t, db, sum("dropme"))
+		assert.ErrorIs(t, err, sql.ErrNoRows, "cancelled insert did not persist")
 	})
 
 	t.Run("is safe under concurrent writers", func(t *testing.T) {
@@ -83,14 +68,15 @@ func TestBatchWriter(t *testing.T) {
 		bw := db.NewBatchWriter()
 
 		// workers*each exceeds batchMaxRows, so a count-triggered commit fires
-		// mid-run while other goroutines are upserting - the path -race must clear.
+		// mid-run while other goroutines are inserting - the path -race must clear.
 		const workers, each = 8, 2000
 		var wg sync.WaitGroup
 		for w := range workers {
 			wg.Go(func() {
 				for i := range each {
-					if _, err := bw.Upsert(ctx, fmt.Sprintf("w%d-%d", w, i), int64(i)); err != nil {
-						t.Errorf("upsert: %v", err)
+					password := fmt.Sprintf("w%d-%d", w, i)
+					if _, err := bw.Insert(ctx, sum(password), password); err != nil {
+						t.Errorf("insert: %v", err)
 						return
 					}
 				}

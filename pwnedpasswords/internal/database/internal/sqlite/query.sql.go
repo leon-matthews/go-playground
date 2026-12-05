@@ -21,63 +21,17 @@ func (q *Queries) GetHashCount(ctx context.Context, hash []byte) (int64, error) 
 }
 
 const insertPassword = `-- name: InsertPassword :execrows
-INSERT INTO passwords (password, count) VALUES (?, ?)
-ON CONFLICT(password) DO NOTHING
+INSERT INTO passwords (hash, password) VALUES (?, ?)
+ON CONFLICT(hash) DO NOTHING
 `
 
 type InsertPasswordParams struct {
+	Hash     []byte
 	Password string
-	Count    int64
 }
 
 func (q *Queries) InsertPassword(ctx context.Context, arg InsertPasswordParams) (int64, error) {
-	result, err := q.db.ExecContext(ctx, insertPassword, arg.Password, arg.Count)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected()
-}
-
-const topPasswords = `-- name: TopPasswords :many
-SELECT password, count FROM passwords ORDER BY count DESC LIMIT ?
-`
-
-func (q *Queries) TopPasswords(ctx context.Context, limit int64) ([]Password, error) {
-	rows, err := q.db.QueryContext(ctx, topPasswords, limit)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []Password
-	for rows.Next() {
-		var i Password
-		if err := rows.Scan(&i.Password, &i.Count); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Close(); err != nil {
-		return nil, err
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const upsertPassword = `-- name: UpsertPassword :execrows
-INSERT INTO passwords (password, count) VALUES (?, ?)
-ON CONFLICT(password) DO UPDATE SET count = excluded.count
-WHERE count != excluded.count
-`
-
-type UpsertPasswordParams struct {
-	Password string
-	Count    int64
-}
-
-func (q *Queries) UpsertPassword(ctx context.Context, arg UpsertPasswordParams) (int64, error) {
-	result, err := q.db.ExecContext(ctx, upsertPassword, arg.Password, arg.Count)
+	result, err := q.db.ExecContext(ctx, insertPassword, arg.Hash, arg.Password)
 	if err != nil {
 		return 0, err
 	}

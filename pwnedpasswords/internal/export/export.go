@@ -75,8 +75,9 @@ func exportJSON(out io.Writer, rows []database.Password) error {
 	return encoder.Encode(entries)
 }
 
-// exportCSV streams the entire passwords table as "password,count" records
-// without materializing it, so it scales to the whole table. The csv.Writer
+// exportCSV streams the entire passwords table as "password,count" records,
+// with each count read from the pwnedcache, without materializing it, so it
+// scales to the whole table. The csv.Writer
 // quotes any password containing a comma, quote, or newline, so Merge reads it
 // back exactly. The dump is unordered: merge ignores order, so skipping the sort
 // keeps it a plain table scan. Progress goes to the console only, leaving CSV the

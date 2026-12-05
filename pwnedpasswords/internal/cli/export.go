@@ -20,7 +20,7 @@ func newExportCmd(r *root) *cobra.Command {
 		Short: "Write the most-breached passwords as a denylist",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			db, err := database.OpenReadOnly(cmd.Context(), r.databasePath)
+			db, err := database.OpenReadOnly(cmd.Context(), r.databasePath, r.pwnedcachePath)
 			if err != nil {
 				return err
 			}

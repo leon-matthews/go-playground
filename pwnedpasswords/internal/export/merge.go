@@ -2,6 +2,7 @@ package export
 
 import (
 	"context"
+	"crypto/sha1"
 	"encoding/csv"
 	"errors"
 	"fmt"
@@ -113,8 +114,8 @@ type MergeOptions struct {
 }
 
 // Merge streams one or more CSVs of "password,count" rows into db, inserting
-// each password that is not already present and leaving existing counts
-// untouched. Every input is opened up front so a bad path fails
+// each password that is not already present. The count column is checked but
+// otherwise ignored, as breach counts come from the pwnedcache. Every input is opened up front so a bad path fails
 // before any heavy work begins. A path of "-" reads from stdin. Malformed rows are
 // skipped with a warning rather than aborting the run, so one bad line cannot
 // spoil a long restore.
@@ -217,18 +218,19 @@ func mergeFile(ctx, dbCtx context.Context, writer *database.BatchWriter, counter
 			continue
 		}
 
-		password, count, ok := parseMergeRow(record)
+		password, ok := parseMergeRow(record)
 		if !ok {
 			slog.Warn("skipping malformed CSV row", "row", rowNum, "record", record)
 			counters.recordMalformed()
 			continue
 		}
 
-		changed, err := writer.Insert(dbCtx, password, count)
+		hash := sha1.Sum([]byte(password))
+		added, err := writer.Insert(dbCtx, hash[:], password)
 		if err != nil {
 			return err
 		}
-		if changed > 0 {
+		if added > 0 {
 			counters.recordMerged(password)
 		} else {
 			counters.recordSkipped(password)
@@ -237,19 +239,17 @@ func mergeFile(ctx, dbCtx context.Context, writer *database.BatchWriter, counter
 	return nil
 }
 
-// parseMergeRow validates one CSV record and returns its password and count.
+// parseMergeRow validates one CSV record and returns its password.
 // It reports ok=false for a wrong field count, a password that is not valid
 // UTF-8, or an unparseable, negative count.
-func parseMergeRow(record []string) (password string, count int64, ok bool) {
-	if len(record) != 2 {
-		return "", 0, false
+func parseMergeRow(record []string) (password string, ok bool) {
+	if len(record) != 2 || !utf8.ValidString(record[0]) {
+		return "", false
 	}
-	if !utf8.ValidString(record[0]) {
-		return "", 0, false
-	}
+	// The count is no longer stored, but a malformed one still marks a malformed row
 	count, err := strconv.ParseInt(record[1], 10, 64)
 	if err != nil || count < 0 {
-		return "", 0, false
+		return "", false
 	}
-	return record[0], count, true
+	return record[0], true
 }

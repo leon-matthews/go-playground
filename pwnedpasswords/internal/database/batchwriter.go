@@ -11,7 +11,7 @@ import (
 )
 
 // Batch commit thresholds: an open batch is committed once it reaches batchMaxRows
-// upserts or batchMaxAge of wall-clock time, whichever comes first. batchTick is
+// inserts or batchMaxAge of wall-clock time, whichever comes first. batchTick is
 // how often the background flusher checks the age, so a sparse stream (bruteforce)
 // still commits promptly instead of holding a transaction open indefinitely.
 const (
@@ -40,35 +40,31 @@ type BatchWriter struct {
 
 // NewBatchWriter returns a writer with a running flusher that ages out batches.
 // The caller must call Close to commit the final batch and stop the flusher,
-// before closing the database.
+// before closing the database. On a database from [OpenReadOnly] every write fails.
 func (d *DB) NewBatchWriter() *BatchWriter {
 	b := &BatchWriter{
 		db:   d.db,
 		stop: make(chan struct{}),
 		done: make(chan struct{}),
 	}
+	// A read-only handle holds its sole connection, so a batch would wait for one forever
+	if !d.writable {
+		b.err = errReadOnly
+	}
 	go b.flushLoop()
 	return b
 }
 
-// Upsert records one password with its count, replacing any count already stored.
-// It returns 1 if the row was added or its count changed, and 0 otherwise.
-func (b *BatchWriter) Upsert(ctx context.Context, password string, count int64) (int64, error) {
-	return b.write(func(q *sqlite.Queries) (int64, error) {
-		return q.UpsertPassword(ctx, sqlite.UpsertPasswordParams{Password: password, Count: count})
-	})
-}
-
-// Insert records one password with its count, unless the password is already stored.
+// Insert records a password under its SHA-1 hash, unless the hash is already stored.
 // It returns 1 if the row was added, and 0 if it was already present.
-func (b *BatchWriter) Insert(ctx context.Context, password string, count int64) (int64, error) {
+func (b *BatchWriter) Insert(ctx context.Context, hash []byte, password string) (int64, error) {
 	return b.write(func(q *sqlite.Queries) (int64, error) {
-		return q.InsertPassword(ctx, sqlite.InsertPasswordParams{Password: password, Count: count})
+		return q.InsertPassword(ctx, sqlite.InsertPasswordParams{Hash: hash, Password: password})
 	})
 }
 
 // write runs one query inside the open batch, opening a batch if none is in
-// progress and committing once the batch is full. It returns the rows changed.
+// progress and committing once the batch is full. It returns the rows added.
 func (b *BatchWriter) write(query func(*sqlite.Queries) (int64, error)) (int64, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -86,7 +82,7 @@ func (b *BatchWriter) write(query func(*sqlite.Queries) (int64, error)) (int64, 
 		b.tx, b.q, b.rows, b.open = tx, sqlite.New(tx), 0, time.Now()
 	}
 
-	changed, err := query(b.q)
+	added, err := query(b.q)
 	if err != nil {
 		return 0, b.recordErr(err)
 	}
@@ -96,7 +92,7 @@ func (b *BatchWriter) write(query func(*sqlite.Queries) (int64, error)) (int64, 
 			return 0, b.recordErr(err)
 		}
 	}
-	return changed, nil
+	return added, nil
 }
 
 // Close stops the flusher and commits any pending batch.

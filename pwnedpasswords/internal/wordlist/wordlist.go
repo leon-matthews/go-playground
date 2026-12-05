@@ -46,7 +46,7 @@ func Run(ctx context.Context, chk *checker.Checker, opts Options) error {
 			"filter_queries", after.FilterQueries-before.FilterQueries,
 			"hash_queries", after.HashQueries-before.HashQueries,
 			"found", after.Found-before.Found,
-			"changed", after.Changed-before.Changed)
+			"added", after.Added-before.Added)
 	}
 	return nil
 }

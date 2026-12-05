@@ -76,13 +76,29 @@ func TestRun(t *testing.T) {
 	t.Run("merge from stdin, export to stdout", func(t *testing.T) {
 		// Writing commands leave their run log in the working folder
 		t.Chdir(t.TempDir())
+		writeCache(t, map[string]int64{"hunter2": 65_763, "password123": 2_266_677})
 
-		code, _, stderr := run(t, "hunter2,65763\npassword123,2266677\n", "merge", "-")
+		// The CSV's counts are ignored, and export reads the current ones from the cache
+		code, _, stderr := run(t, "hunter2,1\npassword123,1\n", "merge", "-")
 		require.Equal(t, exitSuccess, code, stderr)
 
 		code, stdout, stderr := run(t, "", "export", "--top", "1")
 		require.Equal(t, exitSuccess, code, stderr)
 		assert.Equal(t, "password123\n", stdout)
+
+		code, stdout, stderr = run(t, "", "export", "--format", "csv")
+		require.Equal(t, exitSuccess, code, stderr)
+		assert.ElementsMatch(t, []string{"hunter2,65763", "password123,2266677"}, strings.Fields(stdout))
+	})
+
+	t.Run("export without a pwnedcache fails", func(t *testing.T) {
+		t.Chdir(t.TempDir())
+		code, _, stderr := run(t, "hunter2,65763\n", "merge", "-")
+		require.Equal(t, exitSuccess, code, stderr)
+
+		code, _, stderr = run(t, "", "export")
+		assert.Equal(t, exitFailure, code)
+		assert.Contains(t, stderr, cachePath)
 	})
 
 	// Two candidates, of which only one is in the breach corpus
@@ -96,6 +112,7 @@ func TestRun(t *testing.T) {
 		require.Equal(t, exitSuccess, code, stderr)
 		assert.Contains(t, stderr, "no filter found")
 		assert.Contains(t, stderr, "2 db reads")
+		assert.Contains(t, stderr, "1 added")
 
 		code, stdout, stderr := run(t, "", "export", "--format", "csv")
 		require.Equal(t, exitSuccess, code, stderr)
