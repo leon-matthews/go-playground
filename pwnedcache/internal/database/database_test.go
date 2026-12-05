@@ -269,3 +269,50 @@ func TestBreaches(t *testing.T) {
 		assertBreaches(t, db, fromHex(t, "cafe6"+strings.Repeat("2", 35)), 0, false)
 	})
 }
+
+func TestSchema(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("outdated database is refused", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "old.db")
+		old, err := sql.Open("sqlite", path)
+		require.NoError(t, err)
+		_, err = old.ExecContext(ctx, `
+			CREATE TABLE prefixes (id INTEGER PRIMARY KEY, prefix TEXT NOT NULL UNIQUE, updated INTEGER, etag TEXT);
+			CREATE TABLE hashes (hash BLOB PRIMARY KEY, count INTEGER NOT NULL) WITHOUT ROWID;`)
+		require.NoError(t, err)
+		require.NoError(t, old.Close())
+
+		_, err = database.Open(ctx, path)
+		assert.ErrorIs(t, err, database.ErrOutdatedSchema)
+		assert.ErrorContains(t, err, path)
+		_, err = database.OpenReadOnly(ctx, path)
+		assert.ErrorIs(t, err, database.ErrOutdatedSchema)
+	})
+
+	t.Run("constraints reject malformed rows", func(t *testing.T) {
+		db := open(t).SQL()
+		const (
+			prefixCheck  = "CHECK constraint failed: length(prefix)"
+			insertPrefix = "INSERT INTO prefixes VALUES (?, 1, NULL)"
+		)
+		for _, tc := range []struct {
+			name, query, want string
+			arg               any
+		}{
+			{"uppercase prefix", insertPrefix, prefixCheck, "CAFE5"},
+			{"non-hex prefix", insertPrefix, prefixCheck, "cafeg"},
+			{"short prefix", insertPrefix, prefixCheck, "cafe"},
+			{"missing updated", "INSERT INTO prefixes VALUES (?, NULL, NULL)", "NOT NULL", "cafe5"},
+			{"short hash", "INSERT INTO hashes VALUES (?, 1)", "length(hash) = 20", make([]byte, 19)},
+			{"hash as text", "INSERT INTO hashes VALUES (?, 1)", "TEXT value in BLOB", strings.Repeat("a", 20)},
+			{"zero count", "INSERT INTO hashes VALUES (?, 0)", "count > 0", make([]byte, 20)},
+			{"count as text", "INSERT INTO hashes VALUES (?, 'seven')", "TEXT value in INTEGER", make([]byte, 20)},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				_, err := db.ExecContext(ctx, tc.query, tc.arg)
+				assert.ErrorContains(t, err, tc.want)
+			})
+		}
+	})
+}

@@ -27,20 +27,17 @@ func Prepare(ctx context.Context, db DBTX) (*Queries, error) {
 	if q.deleteHashRangeStmt, err = db.PrepareContext(ctx, deleteHashRange); err != nil {
 		return nil, fmt.Errorf("error preparing query DeleteHashRange: %w", err)
 	}
-	if q.deletePrefixStmt, err = db.PrepareContext(ctx, deletePrefix); err != nil {
-		return nil, fmt.Errorf("error preparing query DeletePrefix: %w", err)
-	}
 	if q.getEtagsStmt, err = db.PrepareContext(ctx, getEtags); err != nil {
 		return nil, fmt.Errorf("error preparing query GetEtags: %w", err)
 	}
 	if q.getHashCountStmt, err = db.PrepareContext(ctx, getHashCount); err != nil {
 		return nil, fmt.Errorf("error preparing query GetHashCount: %w", err)
 	}
-	if q.getPrefixStmt, err = db.PrepareContext(ctx, getPrefix); err != nil {
-		return nil, fmt.Errorf("error preparing query GetPrefix: %w", err)
-	}
 	if q.insertHashStmt, err = db.PrepareContext(ctx, insertHash); err != nil {
 		return nil, fmt.Errorf("error preparing query InsertHash: %w", err)
+	}
+	if q.prefixStoredStmt, err = db.PrepareContext(ctx, prefixStored); err != nil {
+		return nil, fmt.Errorf("error preparing query PrefixStored: %w", err)
 	}
 	if q.upsertPrefixStmt, err = db.PrepareContext(ctx, upsertPrefix); err != nil {
 		return nil, fmt.Errorf("error preparing query UpsertPrefix: %w", err)
@@ -55,11 +52,6 @@ func (q *Queries) Close() error {
 			err = fmt.Errorf("error closing deleteHashRangeStmt: %w", cerr)
 		}
 	}
-	if q.deletePrefixStmt != nil {
-		if cerr := q.deletePrefixStmt.Close(); cerr != nil {
-			err = fmt.Errorf("error closing deletePrefixStmt: %w", cerr)
-		}
-	}
 	if q.getEtagsStmt != nil {
 		if cerr := q.getEtagsStmt.Close(); cerr != nil {
 			err = fmt.Errorf("error closing getEtagsStmt: %w", cerr)
@@ -70,14 +62,14 @@ func (q *Queries) Close() error {
 			err = fmt.Errorf("error closing getHashCountStmt: %w", cerr)
 		}
 	}
-	if q.getPrefixStmt != nil {
-		if cerr := q.getPrefixStmt.Close(); cerr != nil {
-			err = fmt.Errorf("error closing getPrefixStmt: %w", cerr)
-		}
-	}
 	if q.insertHashStmt != nil {
 		if cerr := q.insertHashStmt.Close(); cerr != nil {
 			err = fmt.Errorf("error closing insertHashStmt: %w", cerr)
+		}
+	}
+	if q.prefixStoredStmt != nil {
+		if cerr := q.prefixStoredStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing prefixStoredStmt: %w", cerr)
 		}
 	}
 	if q.upsertPrefixStmt != nil {
@@ -125,11 +117,10 @@ type Queries struct {
 	db                  DBTX
 	tx                  *sql.Tx
 	deleteHashRangeStmt *sql.Stmt
-	deletePrefixStmt    *sql.Stmt
 	getEtagsStmt        *sql.Stmt
 	getHashCountStmt    *sql.Stmt
-	getPrefixStmt       *sql.Stmt
 	insertHashStmt      *sql.Stmt
+	prefixStoredStmt    *sql.Stmt
 	upsertPrefixStmt    *sql.Stmt
 }
 
@@ -138,11 +129,10 @@ func (q *Queries) WithTx(tx *sql.Tx) *Queries {
 		db:                  tx,
 		tx:                  tx,
 		deleteHashRangeStmt: q.deleteHashRangeStmt,
-		deletePrefixStmt:    q.deletePrefixStmt,
 		getEtagsStmt:        q.getEtagsStmt,
 		getHashCountStmt:    q.getHashCountStmt,
-		getPrefixStmt:       q.getPrefixStmt,
 		insertHashStmt:      q.insertHashStmt,
+		prefixStoredStmt:    q.prefixStoredStmt,
 		upsertPrefixStmt:    q.upsertPrefixStmt,
 	}
 }

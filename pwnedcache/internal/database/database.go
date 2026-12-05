@@ -13,7 +13,9 @@ import (
 	"log/slog"
 	"net/url"
 	"os"
+	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	// Registers the "sqlite" driver with database/sql
@@ -28,6 +30,9 @@ var schema string
 
 // ErrNotFound reports that no database exists at the requested path.
 var ErrNotFound = errors.New("database not found")
+
+// ErrOutdatedSchema reports a database built with a different schema, which must be rebuilt.
+var ErrOutdatedSchema = errors.New("outdated schema")
 
 // errReadOnly reports a write to a database opened with [OpenReadOnly].
 var errReadOnly = errors.New("database is read-only")
@@ -79,6 +84,7 @@ func buildDSN(path string, options url.Values) string {
 
 // Open connects to the SQLite database at path for writing, creating it if needed.
 // The schema is applied on every open, so a fresh file is ready to use.
+// It returns [ErrOutdatedSchema] for a database built with a different schema.
 func Open(ctx context.Context, path string) (*DB, error) {
 	options := pragmaOptions(bulkLoadPragmas...)
 
@@ -94,6 +100,11 @@ func Open(ctx context.Context, path string) (*DB, error) {
 	if _, err := db.ExecContext(ctx, schema); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("applying schema: %w", err)
+	}
+	// CREATE TABLE IF NOT EXISTS leaves an older table in place, so check what is there
+	if err := checkSchema(ctx, db, path); err != nil {
+		db.Close()
+		return nil, err
 	}
 
 	// Prepare every query once; closing db later also closes the statements
@@ -113,6 +124,7 @@ func Open(ctx context.Context, path string) (*DB, error) {
 // OpenReadOnly connects to an existing SQLite database at path.
 // Unlike [Open] it neither creates the file nor applies the schema, so a
 // missing database reports ErrNotFound instead of querying as empty.
+// It returns [ErrOutdatedSchema] for a database built with a different schema.
 func OpenReadOnly(ctx context.Context, path string) (*DB, error) {
 	// Checked up front so a missing file gets a clearer error than SQLite gives
 	if _, err := os.Stat(path); err != nil {
@@ -133,12 +145,70 @@ func OpenReadOnly(ctx context.Context, path string) (*DB, error) {
 	// Queries run one at a time, so further connections would earn nothing
 	db.SetMaxOpenConns(1)
 
+	if err := checkSchema(ctx, db, path); err != nil {
+		db.Close()
+		return nil, err
+	}
 	queries, err := sqlite.Prepare(ctx, db)
 	if err != nil {
 		db.Close()
 		return nil, fmt.Errorf("preparing queries: %w", err)
 	}
 	return &DB{db: db, queries: queries}, nil
+}
+
+// checkSchema returns ErrOutdatedSchema unless db holds exactly what schema.sql creates.
+func checkSchema(ctx context.Context, db *sql.DB, path string) error {
+	want, err := expectedSchema()
+	if err != nil {
+		return err
+	}
+	got, err := schemaOf(ctx, db)
+	if err != nil {
+		return fmt.Errorf("reading schema of %q: %w", path, err)
+	}
+	if !slices.Equal(got, want) {
+		return fmt.Errorf("database %q has an %w; delete it and run 'update' to rebuild", path, ErrOutdatedSchema)
+	}
+	return nil
+}
+
+// expectedSchema returns what schema.sql creates, in the form schemaOf reports.
+var expectedSchema = sync.OnceValues(func() ([]string, error) {
+	// Built rather than written out, so the comparison never depends on how
+	// SQLite rewrites the statements it stores, such as dropping IF NOT EXISTS.
+	// Each connection to :memory: is a separate database, so allow only one.
+	db, err := sql.Open("sqlite", ":memory:")
+	if err != nil {
+		return nil, fmt.Errorf("building reference schema: %w", err)
+	}
+	defer db.Close()
+	db.SetMaxOpenConns(1)
+
+	ctx := context.Background()
+	if _, err := db.ExecContext(ctx, schema); err != nil {
+		return nil, fmt.Errorf("building reference schema: %w", err)
+	}
+	return schemaOf(ctx, db)
+})
+
+// schemaOf lists every table and index in db as its type, name, and SQL text.
+func schemaOf(ctx context.Context, db *sql.DB) ([]string, error) {
+	rows, err := db.QueryContext(ctx, "SELECT type, name, coalesce(sql, '') FROM sqlite_schema ORDER BY type, name")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var entries []string
+	for rows.Next() {
+		var kind, name, text string
+		if err := rows.Scan(&kind, &name, &text); err != nil {
+			return nil, err
+		}
+		entries = append(entries, kind+" "+name+": "+text)
+	}
+	return entries, rows.Err()
 }
 
 // Close closes the database.
@@ -231,7 +301,7 @@ func (d *DB) StoreHashList(ctx context.Context, prefix pwned.Prefix, etag string
 
 	err = qtx.UpsertPrefix(ctx, sqlite.UpsertPrefixParams{
 		Prefix:  string(prefix),
-		Updated: sql.NullInt64{Int64: time.Now().Unix(), Valid: true},
+		Updated: time.Now().Unix(),
 		Etag:    sql.NullString{String: etag, Valid: etag != ""},
 	})
 	if err != nil {
@@ -253,12 +323,9 @@ func (d *DB) Breaches(ctx context.Context, sha1 []byte) (count int64, downloaded
 	}
 
 	// An absent hash only means zero breaches if its prefix's list was stored
-	_, err = d.queries.GetPrefix(ctx, string(pwned.PrefixOf(sha1)))
-	if errors.Is(err, sql.ErrNoRows) {
-		return 0, false, nil
-	}
+	downloaded, err = d.queries.PrefixStored(ctx, string(pwned.PrefixOf(sha1)))
 	if err != nil {
 		return 0, false, err
 	}
-	return 0, true, nil
+	return 0, downloaded, nil
 }

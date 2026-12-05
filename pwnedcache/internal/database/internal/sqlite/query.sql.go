@@ -24,21 +24,11 @@ func (q *Queries) DeleteHashRange(ctx context.Context, arg DeleteHashRangeParams
 	return err
 }
 
-const deletePrefix = `-- name: DeletePrefix :exec
-DELETE FROM prefixes WHERE id = ?
-`
-
-func (q *Queries) DeletePrefix(ctx context.Context, id int64) error {
-	_, err := q.exec(ctx, q.deletePrefixStmt, deletePrefix, id)
-	return err
-}
-
 const getEtags = `-- name: GetEtags :many
-SELECT id, prefix, etag FROM prefixes
+SELECT prefix, etag FROM prefixes
 `
 
 type GetEtagsRow struct {
-	ID     int64
 	Prefix string
 	Etag   sql.NullString
 }
@@ -52,7 +42,7 @@ func (q *Queries) GetEtags(ctx context.Context) ([]GetEtagsRow, error) {
 	var items []GetEtagsRow
 	for rows.Next() {
 		var i GetEtagsRow
-		if err := rows.Scan(&i.ID, &i.Prefix, &i.Etag); err != nil {
+		if err := rows.Scan(&i.Prefix, &i.Etag); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -77,22 +67,6 @@ func (q *Queries) GetHashCount(ctx context.Context, hash []byte) (int64, error) 
 	return count, err
 }
 
-const getPrefix = `-- name: GetPrefix :one
-SELECT id, prefix, updated, etag FROM prefixes WHERE prefix = ? LIMIT 1
-`
-
-func (q *Queries) GetPrefix(ctx context.Context, prefix string) (Prefix, error) {
-	row := q.queryRow(ctx, q.getPrefixStmt, getPrefix, prefix)
-	var i Prefix
-	err := row.Scan(
-		&i.ID,
-		&i.Prefix,
-		&i.Updated,
-		&i.Etag,
-	)
-	return i, err
-}
-
 const insertHash = `-- name: InsertHash :exec
 INSERT INTO hashes (hash, count) VALUES (?, ?)
 `
@@ -107,6 +81,17 @@ func (q *Queries) InsertHash(ctx context.Context, arg InsertHashParams) error {
 	return err
 }
 
+const prefixStored = `-- name: PrefixStored :one
+SELECT EXISTS (SELECT 1 FROM prefixes WHERE prefix = ?)
+`
+
+func (q *Queries) PrefixStored(ctx context.Context, prefix string) (bool, error) {
+	row := q.queryRow(ctx, q.prefixStoredStmt, prefixStored, prefix)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
 const upsertPrefix = `-- name: UpsertPrefix :exec
 INSERT INTO prefixes (prefix, updated, etag) VALUES (?, ?, ?)
 ON CONFLICT(prefix) DO UPDATE SET
@@ -116,7 +101,7 @@ ON CONFLICT(prefix) DO UPDATE SET
 
 type UpsertPrefixParams struct {
 	Prefix  string
-	Updated sql.NullInt64
+	Updated int64
 	Etag    sql.NullString
 }
 
