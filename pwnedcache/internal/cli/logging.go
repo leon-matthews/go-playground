@@ -9,7 +9,7 @@ import (
 	"os"
 	"time"
 
-	charminglog "github.com/charmbracelet/log"
+	charmlog "charm.land/log/v2"
 )
 
 // Structured NDJSON run log, truncated on each update run
@@ -26,11 +26,11 @@ type logging struct {
 // newConsoleHandler builds the colourised, human-readable handler writing to w.
 // The -v flag raises its level to debug.
 func newConsoleHandler(w io.Writer, verbose bool) slog.Handler {
-	level := charminglog.InfoLevel
+	level := charmlog.InfoLevel
 	if verbose {
-		level = charminglog.DebugLevel
+		level = charmlog.DebugLevel
 	}
-	return charminglog.NewWithOptions(w, charminglog.Options{
+	return charmlog.NewWithOptions(w, charmlog.Options{
 		Level:           level,
 		ReportTimestamp: true,
 		TimeFormat:      time.Kitchen,
