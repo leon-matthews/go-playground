@@ -21,7 +21,7 @@ import (
 
 // Preset pairs a filter size with the probe count that minimises its
 // false-positive rate for the ~2 billion hash pwnedcache corpus. If that corpus
-// grows substantially, retune using the sizing table on [filter.SplitBlockBloom].
+// grows substantially, retune using the sizing table in the [filter] package docs.
 type Preset struct {
 	Blocks uint64
 	Probes int
@@ -85,11 +85,12 @@ func Run(ctx context.Context, cache *database.Cache, opts Options) error {
 
 // scanIntoFilter streams every hash from the cache into the filter, reporting
 // progress on interval and a scan summary when done. It returns the hash count.
-func scanIntoFilter(ctx context.Context, opts Options, cache *database.Cache, built *filter.Filter) (int64, error) {
+func scanIntoFilter(ctx context.Context, opts Options, cache *database.Cache, built *filter.Builder) (int64, error) {
 	prog := &buildProgress{start: time.Now()}
 	rep := progress.StartReporter(opts.Progress, prog.reportTo(opts.ConsoleLog, opts.FileLog))
 	defer rep.StopAndReport()
 
+	// Hashes arrive sorted, so the filter fills its blocks in one sweep
 	var count int64
 	for hash, err := range cache.Hashes(ctx) {
 		if err != nil {

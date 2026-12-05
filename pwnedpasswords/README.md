@@ -136,8 +136,8 @@ The tool is split into focused packages, all under `internal/`. The module root 
 - `wordlist/` - streams word-list files through the checker.
 - `buildfilter/` - scans the pwnedcache hashes into the Bloom filter and writes it out.
 - `export/` - writes denylists (text, JSON, CSV) and merges a CSV dump back in.
-- `filter/` - the split-block Bloom filter: the in-memory structure plus its on-disk,
-  memory-mapped format.
+- `filter/` - the split-block Bloom filter: a `Builder` that fills it in memory and writes
+  it out, and a `Filter` that memory-maps the file read-only for queries.
 - `database/` - owns all the SQL: a read-only `Cache` handle on the pwnedcache hashes, and a
   `DB` handle on the output passwords with a batch writer for upserts and inserts. The
   sqlc-generated queries in `database/internal/sqlite/` can only be imported by `database`.

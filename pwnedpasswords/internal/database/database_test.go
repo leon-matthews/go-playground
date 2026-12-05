@@ -58,7 +58,8 @@ func TestCache(t *testing.T) {
 	ctx := context.Background()
 	first := bytes.Repeat([]byte{0x11}, 20)
 	second := bytes.Repeat([]byte{0x22}, 20)
-	cache := openTempCache(t, first, second)
+	// Inserted out of order, so the ordering test means something
+	cache := openTempCache(t, second, first)
 
 	t.Run("missing file is an error", func(t *testing.T) {
 		path := filepath.Join(t.TempDir(), "missing.db")
@@ -81,13 +82,13 @@ func TestCache(t *testing.T) {
 		assert.Zero(t, count)
 	})
 
-	t.Run("hashes yields every hash", func(t *testing.T) {
+	t.Run("hashes yields every hash in ascending order", func(t *testing.T) {
 		var got [][]byte
 		for hash, err := range cache.Hashes(ctx) {
 			require.NoError(t, err)
 			got = append(got, bytes.Clone(hash))
 		}
-		assert.ElementsMatch(t, [][]byte{first, second}, got)
+		assert.Equal(t, [][]byte{first, second}, got)
 	})
 
 	t.Run("hashes stops when the loop breaks", func(t *testing.T) {

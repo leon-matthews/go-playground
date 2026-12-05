@@ -105,14 +105,15 @@ func (c *Cache) Count(ctx context.Context, sha1 []byte) (count int64, found bool
 	return count, true, nil
 }
 
-// Hashes iterates over every SHA-1 hash in the cache.
+// Hashes iterates over every SHA-1 hash in the cache, in ascending order.
 //
 // Each hash is valid only until the next iteration, so copy it to keep it.
 // An error ends the iteration, and is yielded with a nil hash.
 func (c *Cache) Hashes(ctx context.Context) iter.Seq2[[]byte, error] {
 	return func(yield func([]byte, error) bool) {
-		// Streamed by hand, as sqlc would gather the whole table into one slice
-		rows, err := c.db.QueryContext(ctx, "SELECT hash FROM hashes")
+		// Streamed by hand, as sqlc would gather the whole table into one slice.
+		// The primary key already holds this order, so the sort costs nothing.
+		rows, err := c.db.QueryContext(ctx, "SELECT hash FROM hashes ORDER BY hash")
 		if err != nil {
 			yield(nil, err)
 			return

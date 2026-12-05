@@ -2,7 +2,9 @@ package filter
 
 import (
 	"encoding/binary"
+	"errors"
 	"fmt"
+	"math"
 	"math/bits"
 )
 
@@ -11,57 +13,24 @@ const (
 	wordsPerBlock = 8
 	wordIndexBits = 6  // bits needed to address one bit within a 64-bit word
 	maxProbes     = 64 // upper bound on probes, sizing the salt table
+
+	// maxBlocks keeps the byte length of a mapped filter file within an int
+	maxBlocks = (math.MaxInt - headerSize) / bytesPerBlock
 )
+
+// errByteOrder reports a big-endian host, which cannot read the filter's native words.
+var errByteOrder = errors.New("filter files need a little-endian host")
+
+// littleEndian reports whether the host stores words little-endian, as filter files do.
+var littleEndian = binary.NativeEndian.Uint16([]byte{1, 0}) == 1
 
 // SHA1Hash is a 20-byte SHA-1 digest, the sole element type of the filter.
 type SHA1Hash [20]byte
 
-// SplitBlockBloom is an in-memory split-block Bloom filter.
-//
-// Each element maps to a single 512-bit block (one cache line) and sets a tunable
-// number of probe bits spread round-robin across the block's eight 64-bit words. A
-// query therefore touches exactly one cache line.
-//
-// A built filter is immutable: [SplitBlockBloom.Contains] only reads, so any
-// number of goroutines may query it concurrently without synchronisation.
-//
-// # Sizing and tuning
-//
-// The false-positive rate is fixed by just two quantities: the load, meaning
-// the mean entries per block (expected corpus size / NumBlocks), and the probe
-// count. To size a filter, turn the memory budget into a block count with
-// [BlocksForBytes], compute the load, then round it up to the nearest row here
-// and use that row's probe count:
-//
-//	load  probes  false-positive rate
-//	   4      24  1 in 100 billion
-//	   6      24  1 in 1.7 billion
-//	   8      24  1 in 86 million
-//	  10      16  1 in 11 million
-//	  12      16  1 in 2.2 million
-//	  16      16  1 in 175,000
-//	  20      16  1 in 25,600
-//	  24      16  1 in 5,600
-//	  32       8  1 in 1,100
-//	  48       8  1 in 131
-//	  64       8  1 in 34
-//
-// Keep the probe count a multiple of eight so every word carries an equal
-// share; the unrestricted optimum sometimes sits elsewhere but is never more
-// than a few percent better. Never use fewer than eight probes: probe j only
-// ever touches word j mod 8, so any word beyond the probe count is pure wasted
-// memory.
-//
-// The table is the exact expectation for this structure: a block receives a
-// Poisson(load) number of entries, a word holding w of its 64 bits matches c
-// fresh probe bits with chance (w/64)^c, and a query is a false positive when
-// all eight words match. Halving the load (doubling memory) therefore improves
-// the rate by much more than half, and the Poisson tail of overloaded blocks
-// is why a split-block filter cannot match a textbook Bloom filter's rate for
-// the same memory - that is the price of one-cache-line queries.
-type SplitBlockBloom struct {
-	blocks []uint64 // NumBlocks * wordsPerBlock words
-	mask   uint64   // NumBlocks - 1, for the block index
+// bloom is the split-block Bloom filter shared by [Builder] and [Filter].
+type bloom struct {
+	words  []uint64 // NumBlocks * wordsPerBlock words
+	shift  uint     // 64 - log2(NumBlocks), leaving the top bits as the block index
 	probes int      // bits set per element, spread across the eight words
 
 	// NumEntries is the number of hashes added to the filter.
@@ -71,21 +40,28 @@ type SplitBlockBloom struct {
 	NumBlocks uint64
 }
 
-// newSplitBlockBloom allocates an empty filter with numBlocks blocks, which
-// must be a power of two, setting probes bits per element.
-func newSplitBlockBloom(numBlocks uint64, probes int) (SplitBlockBloom, error) {
+// checkShape reports an error unless numBlocks and probes describe a usable filter.
+func checkShape(numBlocks uint64, probes int) error {
 	if numBlocks == 0 || numBlocks&(numBlocks-1) != 0 {
-		return SplitBlockBloom{}, fmt.Errorf("numBlocks must be a power of two, got %d", numBlocks)
+		return fmt.Errorf("numBlocks must be a power of two, got %d", numBlocks)
+	}
+	if numBlocks > maxBlocks {
+		return fmt.Errorf("numBlocks must be at most %d, got %d", uint64(maxBlocks), numBlocks)
 	}
 	if probes < 1 || probes > maxProbes {
-		return SplitBlockBloom{}, fmt.Errorf("probes must be between 1 and %d, got %d", maxProbes, probes)
+		return fmt.Errorf("probes must be between 1 and %d, got %d", maxProbes, probes)
 	}
-	return SplitBlockBloom{
-		blocks:    make([]uint64, numBlocks*wordsPerBlock),
-		mask:      numBlocks - 1,
+	return nil
+}
+
+// newBloom wraps words as a filter of numBlocks blocks, setting probes bits per element.
+func newBloom(words []uint64, numBlocks uint64, probes int) bloom {
+	return bloom{
+		words:     words,
+		shift:     64 - uint(bits.TrailingZeros64(numBlocks)),
 		probes:    probes,
 		NumBlocks: numBlocks,
-	}, nil
+	}
 }
 
 // BlocksForBytes returns the largest power-of-two block count that fits within
@@ -98,27 +74,22 @@ func BlocksForBytes(size uint64) uint64 {
 	return uint64(1) << (bits.Len64(blocks) - 1)
 }
 
-// Add inserts a hash, counting it in NumEntries.
-//
-// Warning: not safe for concurrent use.
-func (b *SplitBlockBloom) Add(hash SHA1Hash) {
+// add inserts a hash, counting it in NumEntries.
+func (b *bloom) add(hash SHA1Hash) {
 	// Find the hash's block, then set b.probes of its bits across the eight words
-	base, masks := locate(hash, b.mask, b.probes)
+	base, masks := locate(hash, b.shift, b.probes)
 	for i := range wordsPerBlock {
-		b.blocks[base+uint64(i)] |= masks[i]
+		b.words[base+uint64(i)] |= masks[i]
 	}
 	b.NumEntries++
 }
 
-// Contains reports whether a hash may be present.
-//
-// May be safely called concurrently.
-// False positives are possible; false negatives are not.
-func (b *SplitBlockBloom) Contains(hash SHA1Hash) bool {
-	base, masks := locate(hash, b.mask, b.probes)
+// contains reports whether a hash may be present.
+func (b *bloom) contains(hash SHA1Hash) bool {
+	base, masks := locate(hash, b.shift, b.probes)
 	for i := range wordsPerBlock {
 		// If any bits from mask are not set, the entry CANNOT exist
-		if b.blocks[base+uint64(i)]&masks[i] != masks[i] {
+		if b.words[base+uint64(i)]&masks[i] != masks[i] {
 			return false
 		}
 	}
@@ -151,16 +122,18 @@ func makeProbeSalts() [maxProbes]uint64 {
 
 // locate picks both which block to use, and which bits to use inside that block.
 //
-// The block index comes from the first eight digest bytes. Each probe then sets
-// one bit in a round-robin word, taking the bit from the top bits of a second
-// eight-byte seed multiplied by that probe's salt. Mixing the whole 64-bit seed
-// on every probe is what keeps the false-positive rate at its designed level.
-func locate(hash SHA1Hash, mask uint64, probes int) (base uint64, masks [wordsPerBlock]uint64) {
-	blockHash := binary.LittleEndian.Uint64(hash[0:8])
-	seed := binary.LittleEndian.Uint64(hash[8:16])
+// The block index is the top bits of the first eight digest bytes, read
+// big-endian, so hashes in sorted order fill the blocks in ascending order.
+// Each probe then sets one bit in a round-robin word, taking the bit from the
+// top bits of a second eight-byte seed multiplied by that probe's salt. Mixing
+// the whole 64-bit seed on every probe is what keeps the false-positive rate at
+// its designed level.
+func locate(hash SHA1Hash, shift uint, probes int) (base uint64, masks [wordsPerBlock]uint64) {
+	blockHash := binary.BigEndian.Uint64(hash[0:8])
+	seed := binary.BigEndian.Uint64(hash[8:16])
 
-	// blockHash & mask means blockHash % NumBlocks because mask = NumBlocks - 1
-	base = (blockHash & mask) * wordsPerBlock
+	// A one-block filter shifts by 64, which Go defines to give zero
+	base = (blockHash >> shift) * wordsPerBlock
 
 	// Every probe hashes the same seed, digest bytes 8 to 15, with its own salt
 	for j := range probes {
