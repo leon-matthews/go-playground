@@ -14,8 +14,7 @@ type Hash struct {
 }
 
 type Prefix struct {
-	ID      int64
 	Prefix  string
-	Updated sql.NullInt64
+	Updated int64
 	Etag    sql.NullString
 }

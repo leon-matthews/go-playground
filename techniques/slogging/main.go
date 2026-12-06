@@ -7,7 +7,7 @@ import (
 	"os"
 	"time"
 
-	charminglog "github.com/charmbracelet/log"
+	charmlog "charm.land/log/v2"
 	"github.com/spf13/pflag"
 )
 
@@ -59,15 +59,15 @@ func setupJSONLogging() {
 // setupCharmingLogging installs a slog default backed by Charmbracelet's
 // log package - colourised, with caller info and a short Kitchen timestamp.
 func setupCharmingLogging() {
-	level := charminglog.InfoLevel
+	level := charmlog.InfoLevel
 	switch {
 	case *verbose:
-		level = charminglog.DebugLevel
+		level = charmlog.DebugLevel
 	case *quiet:
-		level = charminglog.WarnLevel
+		level = charmlog.WarnLevel
 	}
 
-	handler := charminglog.NewWithOptions(os.Stderr, charminglog.Options{
+	handler := charmlog.NewWithOptions(os.Stderr, charmlog.Options{
 		Level:           level,
 		ReportCaller:    true,
 		ReportTimestamp: true,
@@ -86,14 +86,14 @@ func setupMultiHandler(path string) (*os.File, error) {
 		return nil, err
 	}
 
-	consoleLevel := charminglog.InfoLevel
+	consoleLevel := charmlog.InfoLevel
 	switch {
 	case *verbose:
-		consoleLevel = charminglog.DebugLevel
+		consoleLevel = charmlog.DebugLevel
 	case *quiet:
-		consoleLevel = charminglog.WarnLevel
+		consoleLevel = charmlog.WarnLevel
 	}
-	console := charminglog.NewWithOptions(os.Stderr, charminglog.Options{
+	console := charmlog.NewWithOptions(os.Stderr, charmlog.Options{
 		Level:           consoleLevel,
 		ReportTimestamp: true,
 		TimeFormat:      time.Kitchen,

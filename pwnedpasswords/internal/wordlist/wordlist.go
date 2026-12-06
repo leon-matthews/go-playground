@@ -13,62 +13,24 @@ import (
 	"time"
 
 	"local.dev/pwnedpasswords/internal/checker"
-	"local.dev/pwnedpasswords/internal/database"
-	"local.dev/pwnedpasswords/internal/filter"
-	"local.dev/pwnedpasswords/internal/logging"
 	"local.dev/pwnedpasswords/internal/progress"
 )
 
 // Options carries the resolved command-line settings.
 type Options struct {
-	DBPath     string
-	CachePath  string
-	FilterPath string
-	Progress   time.Duration
-	Files      []string
+	Progress time.Duration
+	Files    []string
+	Stdin    io.Reader // Read in place of a file named "-"
+
+	ConsoleLog *slog.Logger // Friendly progress lines
+	FileLog    *slog.Logger // Matching structured progress records
 }
 
-// Run opens the databases, loads the filter if present, and records every
-// word-list password found in the breach corpus along with its breach count.
-func Run(ctx context.Context, logs logging.Logging, opts Options) (err error) {
-	_, writeDB, err := database.Open(ctx, opts.DBPath)
-	if err != nil {
-		return err
-	}
-	defer writeDB.Close()
-
-	cacheQueries, cacheDB, err := database.OpenRO(ctx, opts.CachePath, 1)
-	if err != nil {
-		return err
-	}
-	defer cacheDB.Close()
-	slog.Info("using databases", "output", opts.DBPath, "pwnedcache", opts.CachePath)
-
-	found, err := filter.Open(opts.FilterPath, opts.CachePath)
-	switch {
-	case errors.Is(err, os.ErrNotExist):
-		slog.Warn("no filter found; every candidate will hit the hashes table - build one with 'buildfilter'",
-			"path", opts.FilterPath)
-		found = nil
-	case errors.Is(err, filter.ErrStale):
-		return fmt.Errorf("filter %q is stale; rebuild it with 'buildfilter'", opts.FilterPath)
-	case err != nil:
-		return err
-	default:
-		defer found.Close()
-		slog.Info("using filter", "path", opts.FilterPath, "elements", found.NumEntries, "blocks", found.NumBlocks)
-	}
-
-	writer := database.NewBatchWriter(writeDB)
-	defer func() {
-		if cerr := writer.Close(); cerr != nil && err == nil {
-			err = cerr
-		}
-	}()
-
-	chk := &checker.Checker{Writer: writer, Cache: cacheQueries, Filter: found}
+// Run checks every password in the word lists, recording those found in the
+// breach corpus along with their breach counts.
+func Run(ctx context.Context, chk *checker.Checker, opts Options) error {
 	prog := &progress.Progress{}
-	rep := progress.StartReporter(opts.Progress, prog.ReportTo(logs.Console, logs.File, found != nil))
+	rep := progress.StartReporter(opts.Progress, prog.ReportTo(opts.ConsoleLog, opts.FileLog, chk.Filter != nil))
 	defer rep.StopAndReport()
 
 	for _, file := range opts.Files {
@@ -76,7 +38,7 @@ func Run(ctx context.Context, logs logging.Logging, opts Options) (err error) {
 			break
 		}
 		before := prog.Snapshot()
-		if err := importFile(ctx, chk, prog, file); err != nil {
+		if err := importFile(ctx, chk, prog, opts.Stdin, file); err != nil {
 			return fmt.Errorf("importing %q: %w", file, err)
 		}
 		after := prog.Snapshot()
@@ -84,7 +46,7 @@ func Run(ctx context.Context, logs logging.Logging, opts Options) (err error) {
 			"filter_queries", after.FilterQueries-before.FilterQueries,
 			"hash_queries", after.HashQueries-before.HashQueries,
 			"found", after.Found-before.Found,
-			"changed", after.Changed-before.Changed)
+			"added", after.Added-before.Added)
 	}
 	return nil
 }
@@ -98,9 +60,9 @@ const snippetBytes = 64
 // importFile streams one word list, running every non-empty line through the
 // checker and folding its counts into the shared progress.
 // Over-long lines are skipped with a warning rather than aborting the import.
-func importFile(ctx context.Context, chk *checker.Checker, prog *progress.Progress, path string) error {
+func importFile(ctx context.Context, chk *checker.Checker, prog *progress.Progress, stdin io.Reader, path string) error {
 	// A path of "-" reads the word list from stdin, which we must not close.
-	file := os.Stdin
+	file := stdin
 	if path != "-" {
 		f, err := os.Open(path)
 		if err != nil {

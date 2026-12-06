@@ -10,6 +10,6 @@ type Hash struct {
 }
 
 type Password struct {
+	Hash     []byte
 	Password string
-	Count    int64
 }

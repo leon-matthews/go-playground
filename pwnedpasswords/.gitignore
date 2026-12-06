@@ -6,4 +6,5 @@
 *.db-wal
 *.filter
 *.log
+*.old
 *.pprof

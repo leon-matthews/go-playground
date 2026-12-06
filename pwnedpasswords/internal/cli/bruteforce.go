@@ -1,16 +1,16 @@
-package main
+package cli
 
 import (
 	"errors"
 	"fmt"
 	"log/slog"
 	"os"
+	"runtime"
 	"time"
 
 	"github.com/spf13/cobra"
 
 	"local.dev/pwnedpasswords/internal/bruteforce"
-	"local.dev/pwnedpasswords/internal/logging"
 )
 
 const bruteforceUsage = "Generate candidate passwords in order and record breach matches"
@@ -27,23 +27,32 @@ type bruteforceFlags struct {
 }
 
 // newBruteforceCmd builds the "bruteforce" sub-command.
-func newBruteforceCmd() *cobra.Command {
+func newBruteforceCmd(r *root) *cobra.Command {
 	var f bruteforceFlags
 	cmd := &cobra.Command{
 		Use:   "bruteforce",
 		Short: bruteforceUsage,
 		Args:  cobra.NoArgs,
-		RunE: func(cmd *cobra.Command, _ []string) error {
-			logs, err := logging.Setup(verbose)
+		RunE: func(cmd *cobra.Command, _ []string) (err error) {
+			logs, err := setupLogging(cmd.ErrOrStderr(), r.verbose)
 			if err != nil {
 				return err
 			}
-			defer logs.LogFile.Close()
-			opts, err := resolveBruteforceOptions(cmd, f)
+			defer logs.close()
+			opts, err := resolveBruteforceOptions(cmd, r, f)
 			if err != nil {
 				return err
 			}
-			return bruteforce.Run(cmd.Context(), logs, opts)
+			opts.ConsoleLog, opts.FileLog = logs.console, logs.file
+
+			// Each worker may look up a filter hit in the cache at once
+			chk, closeChecker, err := openChecker(cmd.Context(), opts.DBPath, opts.CachePath, opts.FilterPath, opts.Workers)
+			if err != nil {
+				return err
+			}
+			defer func() { err = errors.Join(err, closeChecker()) }()
+
+			return bruteforce.Run(cmd.Context(), chk, opts)
 		},
 	}
 	cmd.Flags().IntVarP(&f.level, "alphabet", "a", 0,
@@ -68,7 +77,7 @@ func newBruteforceCmd() *cobra.Command {
 // resolveBruteforceOptions builds the run options. With --resume it merges the
 // saved checkpoint, where an explicit flag overrides the file, which in turn
 // overrides the built-in default.
-func resolveBruteforceOptions(cmd *cobra.Command, f bruteforceFlags) (bruteforce.Options, error) {
+func resolveBruteforceOptions(cmd *cobra.Command, r *root, f bruteforceFlags) (bruteforce.Options, error) {
 	if f.checkpointInterval <= 0 {
 		return bruteforce.Options{}, fmt.Errorf("--checkpoint must be positive")
 	}
@@ -77,8 +86,8 @@ func resolveBruteforceOptions(cmd *cobra.Command, f bruteforceFlags) (bruteforce
 	}
 
 	opts := bruteforce.Options{
-		DBPath:     databasePath,
-		CachePath:  pwnedcachePath,
+		DBPath:     r.databasePath,
+		CachePath:  r.pwnedcachePath,
 		FilterPath: f.filterPath,
 		Level:      f.level,
 		Resume:     f.resumeFrom,
@@ -96,6 +105,10 @@ func resolveBruteforceOptions(cmd *cobra.Command, f bruteforceFlags) (bruteforce
 			return bruteforce.Options{}, err
 		}
 		applyCheckpoint(cmd, &opts, cp)
+	}
+
+	if opts.Workers < 1 {
+		opts.Workers = runtime.NumCPU()
 	}
 
 	alphabet, err := bruteforce.AlphabetForLevel(opts.Level)

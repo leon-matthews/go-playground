@@ -8,7 +8,7 @@ import (
 	"os"
 	"time"
 
-	charmlog "github.com/charmbracelet/log"
+	charmlog "charm.land/log/v2"
 )
 
 // newConsoleHandler builds the colourised charm handler on stderr at the given level.

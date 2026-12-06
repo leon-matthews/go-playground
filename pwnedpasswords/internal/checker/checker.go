@@ -6,11 +6,8 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha1"
-	"database/sql"
-	"errors"
 
 	"local.dev/pwnedpasswords/internal/database"
-	"local.dev/pwnedpasswords/internal/database/sqlite"
 	"local.dev/pwnedpasswords/internal/filter"
 	"local.dev/pwnedpasswords/internal/progress"
 )
@@ -20,12 +17,12 @@ import (
 // A nil Filter means every candidate is looked up in the hashes table directly.
 type Checker struct {
 	Writer *database.BatchWriter
-	Cache  *sqlite.Queries
+	Cache  *database.Cache
 	Filter *filter.Filter
 }
 
 // Check processes one candidate: hash it, consult the filter, and on a hit look
-// the hash up in the hashes table, upserting any match with its breach count.
+// the hash up in the hashes table, recording any match under its hash.
 // Counts land in t, which the caller folds into the shared progress.
 func (c *Checker) Check(ctx context.Context, t *progress.Tally, candidate []byte) error {
 	sum := sha1.Sum(candidate)
@@ -38,23 +35,24 @@ func (c *Checker) Check(ctx context.Context, t *progress.Tally, candidate []byte
 
 	t.HashQueries++
 	// Clone only on the rare filter hit; passing sum[:] would escape sum every call.
-	count, err := c.Cache.GetHashCount(ctx, bytes.Clone(sum[:]))
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil
-	}
+	hash := bytes.Clone(sum[:])
+	_, found, err := c.Cache.Count(ctx, hash)
 	if err != nil {
 		return err
 	}
+	if !found {
+		return nil
+	}
 
 	password := string(candidate)
-	changed, err := c.Writer.Upsert(ctx, password, count)
+	added, err := c.Writer.Insert(ctx, hash, password)
 	if err != nil {
 		return err
 	}
 	t.Found++
 	t.Sample = password
-	if changed > 0 {
-		t.Changed++
+	if added > 0 {
+		t.Added++
 	}
 	return nil
 }

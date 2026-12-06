@@ -15,7 +15,7 @@ import (
 const fetchTimeout = 30 * time.Second
 
 // Identify ourselves to the pwned passwords API, as good manners request
-const userAgent = "pwnedcache/0.1"
+const defaultUserAgent = "pwnedcache/0.1"
 
 // Back off between retries starting here, doubling up to maxRetryDelay
 const (
@@ -23,19 +23,31 @@ const (
 	maxRetryDelay  = 10 * time.Second
 )
 
-// client is shared by all fetch workers
-var client = newClient()
+// A Client fetches hash lists from the Pwned Passwords range API.
+// It is safe for concurrent use by many workers.
+type Client struct {
+	// UserAgent identifies the client to the API
+	UserAgent string
 
-// newClient builds an HTTP client that suits many concurrent workers.
-// The default transport keeps only two idle connections per host, which
-// would force most workers to redo the TCP and TLS handshakes every fetch.
-func newClient() *http.Client {
+	// MaxRetries is how many times to retry a failed fetch before giving up
+	MaxRetries int
+
+	httpClient *http.Client
+}
+
+// NewClient builds a Client suited to many concurrent fetches, with no retries.
+func NewClient() *Client {
+	// The default transport keeps only two idle connections per host, which
+	// would force most workers to redo the TCP and TLS handshakes every fetch.
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.MaxIdleConns = 128
 	transport.MaxIdleConnsPerHost = 128
-	return &http.Client{
-		Timeout:   fetchTimeout,
-		Transport: transport,
+	return &Client{
+		UserAgent: defaultUserAgent,
+		httpClient: &http.Client{
+			Timeout:   fetchTimeout,
+			Transport: transport,
+		},
 	}
 }
 
@@ -51,12 +63,12 @@ func (e *fetchError) Error() string {
 	return fmt.Sprintf("unexpected status %d from %q", e.StatusCode, e.URL)
 }
 
-// A HashResponse is returned by [FetchHashes]
+// A HashResponse is returned by [Client.Fetch]
 type HashResponse struct {
-	Etag       string   // As provided from upstream
-	Hashes     HashList // Colon-separated SHA1(password):count pairs
-	Prefix     Prefix   // The hexadecimal prefix shared by these hashes
-	HTTPStatus int      // Either 200 or 304
+	Etag    string   // As provided from upstream
+	Hashes  HashList // Colon-separated SHA1(password):count pairs
+	Prefix  Prefix   // The hexadecimal prefix shared by these hashes
+	Changed bool     // False if the given ETag still matches, leaving Hashes empty
 }
 
 // BuildURL produces URL from a hash prefix
@@ -65,21 +77,55 @@ func BuildURL(prefix Prefix) string {
 	return url
 }
 
-// FetchHashes gets password hashes from the pwned passwords API.
+// Fetch gets a prefix's hash list, retrying failures up to MaxRetries times.
 //
 // An optional ETag avoids re-downloading a hash list we already have. The body
 // is read into buf, so the returned Hashes stay valid only until buf is reused.
-func FetchHashes(ctx context.Context, prefix Prefix, etag string, buf *bytes.Buffer) (*HashResponse, error) {
+// Cancelling ctx ends the fetch without further retries.
+func (c *Client) Fetch(ctx context.Context, prefix Prefix, etag string, buf *bytes.Buffer) (*HashResponse, error) {
+	var err error
+	for attempt := 0; ; attempt++ {
+		var resp *HashResponse
+		resp, err = c.fetchOnce(ctx, prefix, etag, buf)
+		if err == nil {
+			return resp, nil
+		}
+		// An aborted run is not a failure worth retrying
+		if ctx.Err() != nil || attempt >= c.MaxRetries {
+			return nil, err
+		}
+
+		delay := retryDelay(attempt, err)
+		slog.LogAttrs(
+			ctx, slog.LevelDebug, "retrying fetch",
+			slog.String("prefix", string(prefix)),
+			slog.Int("attempt", attempt+1),
+			slog.Duration("delay", delay),
+			slog.String("error", err.Error()),
+		)
+		select {
+		case <-time.After(delay):
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+}
+
+// fetchOnce makes a single request for a prefix's hash list.
+func (c *Client) fetchOnce(ctx context.Context, prefix Prefix, etag string, buf *bytes.Buffer) (*HashResponse, error) {
 	url := BuildURL(prefix)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return nil, fmt.Errorf("building request: %w", err)
 	}
-	req.Header.Set("User-Agent", userAgent)
-	req.Header.Set("If-None-Match", etag)
+	req.Header.Set("User-Agent", c.UserAgent)
+	// Without an ETag the request is unconditional, so send no header at all
+	if etag != "" {
+		req.Header.Set("If-None-Match", etag)
+	}
 
 	start := time.Now()
-	r, err := client.Do(req)
+	r, err := c.httpClient.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("do request: %w", err)
 	}
@@ -97,9 +143,8 @@ func FetchHashes(ctx context.Context, prefix Prefix, etag string, buf *bytes.Buf
 			slog.String("url", url),
 		)
 		res := HashResponse{
-			Etag:       etag,
-			HTTPStatus: r.StatusCode,
-			Prefix:     prefix,
+			Etag:   etag,
+			Prefix: prefix,
 		}
 		return &res, nil
 	}
@@ -132,43 +177,12 @@ func FetchHashes(ctx context.Context, prefix Prefix, etag string, buf *bytes.Buf
 	)
 
 	res := HashResponse{
-		Etag:       rEtag,
-		Hashes:     HashList(body),
-		Prefix:     prefix,
-		HTTPStatus: r.StatusCode,
+		Etag:    rEtag,
+		Hashes:  HashList(body),
+		Prefix:  prefix,
+		Changed: true,
 	}
 	return &res, nil
-}
-
-// fetchWithRetry fetches a prefix's hash list, retrying transient failures with
-// a capped backoff. It gives up after maxRetries retries, or as soon as ctx is
-// cancelled, since an aborted run is not a failure worth retrying.
-func fetchWithRetry(ctx context.Context, prefix Prefix, etag string, maxRetries int, buf *bytes.Buffer) (*HashResponse, error) {
-	var err error
-	for attempt := 0; ; attempt++ {
-		var resp *HashResponse
-		resp, err = FetchHashes(ctx, prefix, etag, buf)
-		if err == nil {
-			return resp, nil
-		}
-		if ctx.Err() != nil || attempt >= maxRetries {
-			return nil, err
-		}
-
-		delay := retryDelay(attempt, err)
-		slog.LogAttrs(
-			ctx, slog.LevelDebug, "retrying fetch",
-			slog.String("prefix", string(prefix)),
-			slog.Int("attempt", attempt+1),
-			slog.Duration("delay", delay),
-			slog.String("error", err.Error()),
-		)
-		select {
-		case <-time.After(delay):
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		}
-	}
 }
 
 // retryDelay returns how long to wait before the next attempt. A server's

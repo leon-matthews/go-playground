@@ -1,42 +1,47 @@
-package database_test
+package database
 
 import (
 	"context"
-	"database/sql"
 	"encoding/binary"
+	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"local.dev/pwnedcache/internal/database"
-	"local.dev/pwnedcache/internal/database/sqlite"
+	"local.dev/pwnedcache/internal/database/internal/sqlite"
+	"local.dev/pwnedcache/internal/pwned"
 )
 
-// syntheticRows builds distinct 20-byte hashes with predictable counts.
+// syntheticHashes builds distinct 20-byte hashes with predictable counts.
 // Hashes are numbered from offset so successive calls never collide.
-func syntheticRows(offset, count int) []sqlite.InsertHashParams {
-	rows := make([]sqlite.InsertHashParams, count)
+func syntheticHashes(offset, count int) []pwned.Hash {
+	hashes := make([]pwned.Hash, count)
 	for i := range count {
-		hash := make([]byte, 20)
-		binary.BigEndian.PutUint64(hash[12:], uint64(offset+i))
-		rows[i] = sqlite.InsertHashParams{Hash: hash, Count: int64(offset + i + 1)}
+		sha1 := make([]byte, 20)
+		binary.BigEndian.PutUint64(sha1[12:], uint64(offset+i))
+		hashes[i] = pwned.Hash{SHA1: sha1, Count: int64(offset + i + 1)}
 	}
-	return rows
+	return hashes
 }
 
-// insertAll runs one Insert call inside a committed transaction.
-func insertAll(
-	t *testing.T,
-	db *sql.DB,
-	inserter *database.HashInserter,
-	rows []sqlite.InsertHashParams,
-) error {
+// openTemp builds a fresh database in a per-test temporary folder.
+func openTemp(t testing.TB) *DB {
 	t.Helper()
 	ctx := context.Background()
-	tx, err := db.BeginTx(ctx, nil)
+	db, err := Open(ctx, filepath.Join(t.TempDir(), "test.db"))
 	require.NoError(t, err)
-	if err := inserter.Insert(ctx, tx, rows); err != nil {
+	t.Cleanup(func() { assert.NoError(t, db.Close(ctx)) })
+	return db
+}
+
+// insertAll runs one insert call inside a committed transaction.
+func insertAll(t testing.TB, db *DB, inserter *hashInserter, hashes []pwned.Hash) error {
+	t.Helper()
+	ctx := context.Background()
+	tx, err := db.db.BeginTx(ctx, nil)
+	require.NoError(t, err)
+	if err := inserter.insert(ctx, tx, hashes); err != nil {
 		require.NoError(t, tx.Rollback())
 		return err
 	}
@@ -44,10 +49,10 @@ func insertAll(
 }
 
 // countHashes returns how many rows the hashes table holds.
-func countHashes(t *testing.T, db *sql.DB) int {
+func countHashes(t *testing.T, db *DB) int {
 	t.Helper()
 	var count int
-	err := db.QueryRowContext(context.Background(), "SELECT COUNT(*) FROM hashes").Scan(&count)
+	err := db.db.QueryRowContext(context.Background(), "SELECT COUNT(*) FROM hashes").Scan(&count)
 	require.NoError(t, err)
 	return count
 }
@@ -55,7 +60,7 @@ func countHashes(t *testing.T, db *sql.DB) int {
 func TestHashInserter(t *testing.T) {
 	ctx := context.Background()
 
-	// Sizes chosen around the 100-row chunk inside HashInserter
+	// Sizes chosen around the 100-row chunk inside hashInserter
 	cases := []struct {
 		name string
 		rows int
@@ -68,33 +73,25 @@ func TestHashInserter(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			queries, db := open(t)
-			inserter, err := database.NewHashInserter(ctx, db)
-			require.NoError(t, err)
-			t.Cleanup(func() { assert.NoError(t, inserter.Close()) })
-
-			rows := syntheticRows(0, tc.rows)
-			require.NoError(t, insertAll(t, db, inserter, rows))
+			db := openTemp(t)
+			hashes := syntheticHashes(0, tc.rows)
+			require.NoError(t, insertAll(t, db, db.inserter, hashes))
 			assert.Equal(t, tc.rows, countHashes(t, db))
 
 			// Every row landed with its own count, not a neighbour's
-			for _, row := range rows {
-				count, err := queries.GetHashCount(ctx, row.Hash)
+			for _, hash := range hashes {
+				count, err := db.queries.GetHashCount(ctx, hash.SHA1)
 				require.NoError(t, err)
-				assert.Equal(t, row.Count, count)
+				assert.Equal(t, hash.Count, count)
 			}
 		})
 	}
 
 	t.Run("duplicate hash fails whole call", func(t *testing.T) {
-		_, db := open(t)
-		inserter, err := database.NewHashInserter(ctx, db)
-		require.NoError(t, err)
-		t.Cleanup(func() { assert.NoError(t, inserter.Close()) })
-
-		rows := syntheticRows(0, 10)
-		rows[9] = rows[0]
-		require.ErrorContains(t, insertAll(t, db, inserter, rows), "UNIQUE constraint")
+		db := openTemp(t)
+		hashes := syntheticHashes(0, 10)
+		hashes[9] = hashes[0]
+		require.ErrorContains(t, insertAll(t, db, db.inserter, hashes), "UNIQUE constraint")
 		assert.Equal(t, 0, countHashes(t, db))
 	})
 }
@@ -106,15 +103,16 @@ func BenchmarkInsertHashes(b *testing.B) {
 	ctx := context.Background()
 
 	b.Run("single row", func(b *testing.B) {
-		queries, db := open(b)
+		db := openTemp(b)
 		next := 0
 		for b.Loop() {
-			tx, err := db.BeginTx(ctx, nil)
+			tx, err := db.db.BeginTx(ctx, nil)
 			if err != nil {
 				b.Fatal(err)
 			}
-			qtx := queries.WithTx(tx)
-			for _, row := range syntheticRows(next, rowsPerPrefix) {
+			qtx := db.queries.WithTx(tx)
+			for _, hash := range syntheticHashes(next, rowsPerPrefix) {
+				row := sqlite.InsertHashParams{Hash: hash.SHA1, Count: hash.Count}
 				if err := qtx.InsertHash(ctx, row); err != nil {
 					b.Fatal(err)
 				}
@@ -127,23 +125,10 @@ func BenchmarkInsertHashes(b *testing.B) {
 	})
 
 	b.Run("batched", func(b *testing.B) {
-		_, db := open(b)
-		inserter, err := database.NewHashInserter(ctx, db)
-		if err != nil {
-			b.Fatal(err)
-		}
-		defer inserter.Close()
-
+		db := openTemp(b)
 		next := 0
 		for b.Loop() {
-			tx, err := db.BeginTx(ctx, nil)
-			if err != nil {
-				b.Fatal(err)
-			}
-			if err := inserter.Insert(ctx, tx, syntheticRows(next, rowsPerPrefix)); err != nil {
-				b.Fatal(err)
-			}
-			if err := tx.Commit(); err != nil {
+			if err := insertAll(b, db, db.inserter, syntheticHashes(next, rowsPerPrefix)); err != nil {
 				b.Fatal(err)
 			}
 			next += rowsPerPrefix

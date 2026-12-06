@@ -8,4 +8,4 @@ sql:
     gen:
       go:
         package: "sqlite"
-        out: "sqlite"
+        out: "internal/sqlite"

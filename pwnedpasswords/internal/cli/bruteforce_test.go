@@ -1,4 +1,4 @@
-package main
+package cli
 
 import (
 	"encoding/json"
@@ -15,19 +15,20 @@ import (
 )
 
 // bruteforceSubCmd returns the parsed bruteforce sub-command for the given
-// command line, so tests can inspect flag resolution without executing the run.
-func bruteforceSubCmd(t *testing.T, args ...string) *cobra.Command {
+// command line, and the root flags it filled, so tests can inspect flag
+// resolution without executing the run.
+func bruteforceSubCmd(t *testing.T, args ...string) (*cobra.Command, *root) {
 	t.Helper()
-	root := newRootCmd()
+	r := new(root)
 	var sub *cobra.Command
-	for _, c := range root.Commands() {
+	for _, c := range newRootCmd(r).Commands() {
 		if c.Name() == "bruteforce" {
 			sub = c
 		}
 	}
 	require.NotNil(t, sub)
 	require.NoError(t, sub.ParseFlags(args))
-	return sub
+	return sub, r
 }
 
 // writeCheckpoint drops a resume file under a temporary XDG_STATE_HOME.
@@ -51,9 +52,9 @@ func TestResolveBruteforceOptions(t *testing.T) {
 
 	t.Run("resume restores stored settings and an explicit flag overrides them", func(t *testing.T) {
 		writeCheckpoint(t, stored)
-		cmd := bruteforceSubCmd(t, "--resume", "-d", "explicit.db")
+		cmd, r := bruteforceSubCmd(t, "--resume", "-d", "explicit.db")
 
-		opts, err := resolveBruteforceOptions(cmd, bruteforceFlags{
+		opts, err := resolveBruteforceOptions(cmd, r, bruteforceFlags{
 			resume: true, filterPath: "pwnedpasswords.filter",
 			progressInterval: 10 * time.Second, checkpointInterval: time.Hour,
 		})
@@ -71,23 +72,23 @@ func TestResolveBruteforceOptions(t *testing.T) {
 
 	t.Run("missing checkpoint is a friendly error", func(t *testing.T) {
 		t.Setenv("XDG_STATE_HOME", t.TempDir())
-		cmd := bruteforceSubCmd(t, "--resume")
+		cmd, r := bruteforceSubCmd(t, "--resume")
 
-		_, err := resolveBruteforceOptions(cmd, bruteforceFlags{resume: true, checkpointInterval: time.Hour})
+		_, err := resolveBruteforceOptions(cmd, r, bruteforceFlags{resume: true, checkpointInterval: time.Hour})
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "no resume state found")
 	})
 
 	t.Run("alphabet is required without resume", func(t *testing.T) {
-		cmd := bruteforceSubCmd(t)
-		_, err := resolveBruteforceOptions(cmd, bruteforceFlags{checkpointInterval: time.Hour})
+		cmd, r := bruteforceSubCmd(t)
+		_, err := resolveBruteforceOptions(cmd, r, bruteforceFlags{checkpointInterval: time.Hour})
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "alphabet")
 	})
 
 	t.Run("a fresh run takes the alphabet from the flag", func(t *testing.T) {
-		cmd := bruteforceSubCmd(t, "-a", "1")
-		opts, err := resolveBruteforceOptions(cmd, bruteforceFlags{level: 1, checkpointInterval: time.Hour})
+		cmd, r := bruteforceSubCmd(t, "-a", "1")
+		opts, err := resolveBruteforceOptions(cmd, r, bruteforceFlags{level: 1, checkpointInterval: time.Hour})
 		require.NoError(t, err)
 		assert.Equal(t, 1, opts.Level)
 		wantAlphabet, _ := bruteforce.AlphabetForLevel(1)
@@ -95,8 +96,8 @@ func TestResolveBruteforceOptions(t *testing.T) {
 	})
 
 	t.Run("a non-positive checkpoint interval is rejected", func(t *testing.T) {
-		cmd := bruteforceSubCmd(t, "-a", "0", "--checkpoint", "0s")
-		_, err := resolveBruteforceOptions(cmd, bruteforceFlags{level: 0, checkpointInterval: 0})
+		cmd, r := bruteforceSubCmd(t, "-a", "0", "--checkpoint", "0s")
+		_, err := resolveBruteforceOptions(cmd, r, bruteforceFlags{level: 0, checkpointInterval: 0})
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "checkpoint")
 	})

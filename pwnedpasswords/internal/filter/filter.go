@@ -1,8 +1,48 @@
 // Package filter implements a split-block Bloom filter over 20-byte SHA-1
 // hashes, tuned for fast, lock-free, parallel membership queries.
 //
-// [SplitBlockBloom] is the in-memory data structure; [Filter] adds an on-disk
-// format, persisted with [Filter.Write] and memory-mapped back with [Open].
+// Build a filter in memory with [New], adding every hash to the [Builder], then
+// persist it with [Builder.Write]. [Open] memory-maps the file read-only as a
+// [Filter] for queries.
+//
+// Each element maps to a single 512-bit block (one cache line) and sets a
+// tunable number of probe bits spread round-robin across the block's eight
+// 64-bit words. A query therefore touches exactly one cache line.
+//
+// # Sizing and tuning
+//
+// The false-positive rate is fixed by just two quantities: the load, meaning
+// the mean entries per block (expected corpus size / NumBlocks), and the probe
+// count. To size a filter, turn the memory budget into a block count with
+// [BlocksForBytes], compute the load, then round it up to the nearest row here
+// and use that row's probe count:
+//
+//	load  probes  false-positive rate
+//	   4      24  1 in 100 billion
+//	   6      24  1 in 1.7 billion
+//	   8      24  1 in 86 million
+//	  10      16  1 in 11 million
+//	  12      16  1 in 2.2 million
+//	  16      16  1 in 175,000
+//	  20      16  1 in 25,600
+//	  24      16  1 in 5,600
+//	  32       8  1 in 1,100
+//	  48       8  1 in 131
+//	  64       8  1 in 34
+//
+// Keep the probe count a multiple of eight so every word carries an equal
+// share; the unrestricted optimum sometimes sits elsewhere but is never more
+// than a few percent better. Never use fewer than eight probes: probe j only
+// ever touches word j mod 8, so any word beyond the probe count is pure wasted
+// memory.
+//
+// The table is the exact expectation for this structure: a block receives a
+// Poisson(load) number of entries, a word holding w of its 64 bits matches c
+// fresh probe bits with chance (w/64)^c, and a query is a false positive when
+// all eight words match. Halving the load (doubling memory) therefore improves
+// the rate by much more than half, and the Poisson tail of overloaded blocks
+// is why a split-block filter cannot match a textbook Bloom filter's rate for
+// the same memory - that is the price of one-cache-line queries.
 package filter
 
 import (
@@ -18,7 +58,7 @@ import (
 const (
 	magic       = "PWNEDPASSWORDS"
 	magicLength = len(magic)
-	version     = 3    // bump on any change to block layout or probe placement
+	version     = 4    // bump on any change to block layout or probe placement
 	headerSize  = 4096 // header bytes before the data; multiple of 8 keeps words aligned
 )
 
@@ -26,23 +66,11 @@ const (
 // than the one presented, so it must be rebuilt.
 var ErrStale = errors.New("filter is stale: source database has changed")
 
-// Filter is a [SplitBlockBloom] with an on-disk representation.
-// The zero value is not usable; build one in memory with [New] or load one
-// memory-mapped with [Open].
+// A Filter is a built filter, memory-mapped read-only from its file by [Open].
+// It is safe for concurrent use.
 type Filter struct {
-	SplitBlockBloom
-	file *os.File // backing file, non-nil when opened with Open
-}
-
-// New allocates an empty in-memory filter with numBlocks blocks, which must be
-// a power of two, setting probes bits per element.
-// Persist a built filter with [Filter.Write].
-func New(numBlocks uint64, probes int) (*Filter, error) {
-	bloom, err := newSplitBlockBloom(numBlocks, probes)
-	if err != nil {
-		return nil, err
-	}
-	return &Filter{SplitBlockBloom: bloom}, nil
+	bloom
+	mapping []byte // the whole mapped file, header included
 }
 
 // header is the metadata at the front of a filter file. Field order and types
@@ -68,7 +96,7 @@ func (h header) encode() []byte {
 	return buf
 }
 
-// decodeHeader parses an on-disk header, rejecting foreign or newer files.
+// decodeHeader parses an on-disk header, rejecting foreign, newer, or corrupt files.
 func decodeHeader(buf []byte) (header, error) {
 	var h header
 	binary.Decode(buf, binary.LittleEndian, &h)
@@ -77,6 +105,9 @@ func decodeHeader(buf []byte) (header, error) {
 	}
 	if h.Version != version {
 		return header{}, fmt.Errorf("unsupported filter version %d", h.Version)
+	}
+	if err := checkShape(h.NumBlocks, int(h.Probes)); err != nil {
+		return header{}, fmt.Errorf("corrupt header: %w", err)
 	}
 	return h, nil
 }
@@ -91,63 +122,19 @@ func sourceFingerprint(path string) (size, mtime uint64, err error) {
 	return uint64(info.Size()), uint64(info.ModTime().UnixNano()), nil
 }
 
-// Write persists the filter to path, recording sourcePath's fingerprint so a
-// later [Open] can detect a stale filter.
-// Everything is written to a temporary file beside path, which is then
-// atomically renamed into place.
-func (f *Filter) Write(path, sourcePath string) error {
-	sourceSize, sourceMtime, err := sourceFingerprint(sourcePath)
-	if err != nil {
-		return err
-	}
-
-	tmp := path + ".tmp"
-	file, err := os.Create(tmp)
-	if err != nil {
-		return err
-	}
-	defer os.Remove(tmp) // no-op once renamed below; cleans up in case of an error
-
-	hdr := header{
-		NumBlocks:   f.NumBlocks,
-		NumEntries:  f.NumEntries,
-		SourceSize:  sourceSize,
-		SourceMtime: sourceMtime,
-		Probes:      uint32(f.probes),
-	}
-	// blocks is never resliced or reallocated, so reinterpreting it as bytes
-	// for one sequential write is safe.
-	data := unsafe.Slice((*byte)(unsafe.Pointer(&f.blocks[0])), len(f.blocks)*8)
-
-	_, err = file.Write(hdr.encode())
-	if err == nil {
-		_, err = file.Write(data)
-	}
-	if err == nil {
-		err = file.Sync()
-	}
-	if closeErr := file.Close(); err == nil {
-		err = closeErr
-	}
-	if err != nil {
-		return err
-	}
-	return os.Rename(tmp, path)
-}
-
 // Open memory-maps the filter at path read-only.
 // It returns [ErrStale] if the filter was built from a different sourcePath
-// than the current one.
-func Open(path, sourcePath string) (_ *Filter, err error) {
+// than the current one, and fails on a big-endian host.
+func Open(path, sourcePath string) (*Filter, error) {
+	if !littleEndian {
+		return nil, errByteOrder
+	}
 	file, err := os.Open(path)
 	if err != nil {
 		return nil, err
 	}
-	defer func() {
-		if err != nil {
-			file.Close()
-		}
-	}()
+	// The mapping outlives the descriptor, so the file is closed whatever happens
+	defer file.Close()
 
 	var buf [headerSize]byte
 	if _, err = io.ReadFull(file, buf[:]); err != nil {
@@ -166,7 +153,8 @@ func Open(path, sourcePath string) (_ *Filter, err error) {
 		return nil, ErrStale
 	}
 
-	dataLen := int(hdr.NumBlocks * bytesPerBlock)
+	// decodeHeader capped NumBlocks, so neither length can overflow
+	dataLen := int(hdr.NumBlocks) * bytesPerBlock
 	mapLen := headerSize + dataLen
 	info, err := file.Stat()
 	if err != nil {
@@ -178,30 +166,29 @@ func Open(path, sourcePath string) (_ *Filter, err error) {
 
 	// Map from offset zero, which is always page-aligned, and index past the
 	// header, so the mapping works whatever the system page size.
-	data, err := syscall.Mmap(int(file.Fd()), 0, mapLen, syscall.PROT_READ, syscall.MAP_SHARED)
+	mapping, err := syscall.Mmap(int(file.Fd()), 0, mapLen, syscall.PROT_READ, syscall.MAP_SHARED)
 	if err != nil {
 		return nil, fmt.Errorf("mmap filter: %w", err)
 	}
 
-	blocks := unsafe.Slice((*uint64)(unsafe.Pointer(&data[headerSize])), dataLen/8)
-	return &Filter{
-		SplitBlockBloom: SplitBlockBloom{
-			blocks:     blocks,
-			mask:       hdr.NumBlocks - 1,
-			probes:     int(hdr.Probes),
-			NumEntries: hdr.NumEntries,
-			NumBlocks:  hdr.NumBlocks,
-		},
-		file: file,
-	}, nil
+	words := unsafe.Slice((*uint64)(unsafe.Pointer(&mapping[headerSize])), dataLen/8)
+	f := &Filter{bloom: newBloom(words, hdr.NumBlocks, int(hdr.Probes)), mapping: mapping}
+	f.NumEntries = hdr.NumEntries
+	return f, nil
 }
 
-// Close closes the backing file of a filter loaded with [Open].
+// Contains reports whether a hash may be present.
+// False positives are possible; false negatives are not.
+func (f *Filter) Contains(hash SHA1Hash) bool {
+	return f.contains(hash)
+}
+
+// Close unmaps the filter, which must not be used afterwards.
 func (f *Filter) Close() error {
-	if f.file != nil {
-		err := f.file.Close()
-		f.file = nil
-		return err
+	if f.mapping == nil {
+		return nil
 	}
-	return nil
+	err := syscall.Munmap(f.mapping)
+	f.mapping, f.words = nil, nil
+	return err
 }

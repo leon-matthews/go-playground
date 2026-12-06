@@ -1,9 +1,10 @@
-package main
+package cli
 
 import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"os/signal"
@@ -12,7 +13,10 @@ import (
 	"sync"
 	"time"
 
+	"github.com/alecthomas/kong"
+
 	"local.dev/pwnedcache/internal/database"
+	"local.dev/pwnedcache/internal/mirror"
 	"local.dev/pwnedcache/internal/pwned"
 )
 
@@ -26,7 +30,7 @@ type updateCmd struct {
 }
 
 // Run downloads hash lists until finished, limited, or interrupted.
-func (c *updateCmd) Run(ctx context.Context, global *cli, logs logging) error {
+func (c *updateCmd) Run(ctx context.Context, kctx *kong.Context, global *root, logs logging) error {
 	logs.file.Info(
 		"starting run",
 		"concurrency", c.Concurrency,
@@ -38,28 +42,30 @@ func (c *updateCmd) Run(ctx context.Context, global *cli, logs logging) error {
 		"verbose", global.Verbose,
 	)
 
-	queries, db, err := database.Open(ctx, global.Database)
+	db, err := database.Open(ctx, global.Database)
 	if err != nil {
 		return err
 	}
 
 	// Leaving WAL mode is housekeeping, so a failure warns rather than fails
 	defer func() {
-		if err := database.Close(ctx, db); err != nil {
+		if err := db.Close(ctx); err != nil {
 			slog.Warn("closing database", "error", err)
 		}
 	}()
 
-	downloader := pwned.NewDownloader(db, queries)
-	downloader.Concurrency = c.Concurrency
-	downloader.Limit = c.Limit
-	downloader.Progress = c.Progress
-	downloader.MaxRetries = c.Retries
-	downloader.ConsoleLog = logs.console
-	downloader.FileLog = logs.file
+	client := pwned.NewClient()
+	client.MaxRetries = c.Retries
+
+	updater := mirror.NewUpdater(client, db)
+	updater.Concurrency = c.Concurrency
+	updater.Limit = c.Limit
+	updater.Progress = c.Progress
+	updater.ConsoleLog = logs.console
+	updater.FileLog = logs.file
 
 	if c.Profile {
-		stopProfile, err := startProfile("cpu.pprof")
+		stopProfile, err := startProfile(kctx.Stderr, "cpu.pprof")
 		if err != nil {
 			return fmt.Errorf("creating profile: %w", err)
 		}
@@ -68,7 +74,7 @@ func (c *updateCmd) Run(ctx context.Context, global *cli, logs logging) error {
 		var once sync.Once
 		captureHeap := func() {
 			once.Do(func() {
-				if err := writeHeapProfile("heap.pprof"); err != nil {
+				if err := writeHeapProfile(kctx.Stderr, "heap.pprof"); err != nil {
 					slog.Error("writing heap profile", "error", err)
 				}
 			})
@@ -98,7 +104,7 @@ func (c *updateCmd) Run(ctx context.Context, global *cli, logs logging) error {
 		ctx = runCtx
 	}
 
-	err = downloader.Run(ctx)
+	err = updater.Run(ctx)
 	if errors.Is(err, context.Canceled) {
 		slog.Warn("interrupted, progress saved")
 		return nil
@@ -111,7 +117,7 @@ func (c *updateCmd) Run(ctx context.Context, global *cli, logs logging) error {
 // Returns the stop function that ends profiling, closes the file, and reports
 // where the profile went. A plain create suffices here, with none of the care
 // writeResults takes, as a spoiled profile is simply overwritten next run.
-func startProfile(path string) (func(), error) {
+func startProfile(stderr io.Writer, path string) (func(), error) {
 	file, err := os.Create(path)
 	if err != nil {
 		return nil, err
@@ -123,7 +129,7 @@ func startProfile(path string) (func(), error) {
 	return func() {
 		pprof.StopCPUProfile()
 		file.Close()
-		fmt.Fprintf(os.Stderr, "CPU profile written to %s\n", path)
+		fmt.Fprintf(stderr, "CPU profile written to %s\n", path)
 	}, nil
 }
 
@@ -132,7 +138,7 @@ func startProfile(path string) (func(), error) {
 // A heap profile is a point-in-time sample, not a recording, so it is taken
 // once at exit. A GC first settles the in-use figures; the cumulative
 // alloc_space view does not depend on when the snapshot is taken.
-func writeHeapProfile(path string) error {
+func writeHeapProfile(stderr io.Writer, path string) error {
 	file, err := os.Create(path)
 	if err != nil {
 		return err
@@ -142,6 +148,6 @@ func writeHeapProfile(path string) error {
 	if err := pprof.WriteHeapProfile(file); err != nil {
 		return err
 	}
-	fmt.Fprintf(os.Stderr, "heap profile written to %s\n", path)
+	fmt.Fprintf(stderr, "heap profile written to %s\n", path)
 	return nil
 }

@@ -7,11 +7,11 @@ import (
 	"sync"
 	"time"
 
-	"local.dev/pwnedpasswords/internal/database/sqlite"
+	"local.dev/pwnedpasswords/internal/database/internal/sqlite"
 )
 
 // Batch commit thresholds: an open batch is committed once it reaches batchMaxRows
-// upserts or batchMaxAge of wall-clock time, whichever comes first. batchTick is
+// inserts or batchMaxAge of wall-clock time, whichever comes first. batchTick is
 // how often the background flusher checks the age, so a sparse stream (bruteforce)
 // still commits promptly instead of holding a transaction open indefinitely.
 const (
@@ -20,7 +20,7 @@ const (
 	batchTick    = 5 * time.Second
 )
 
-// BatchWriter groups password upserts into transactions, committing when a batch
+// BatchWriter groups password writes into transactions, committing when a batch
 // fills or ages out and checkpointing the WAL after each commit so it stays
 // bounded. Its methods are safe for concurrent use by the bruteforce workers; the
 // mutex serialises the single write connection that autocommit relied on before.
@@ -39,22 +39,33 @@ type BatchWriter struct {
 }
 
 // NewBatchWriter returns a writer with a running flusher that ages out batches.
-// The caller must call Close to commit the final batch and stop the flusher.
-func NewBatchWriter(db *sql.DB) *BatchWriter {
+// The caller must call Close to commit the final batch and stop the flusher,
+// before closing the database. On a database from [OpenReadOnly] every write fails.
+func (d *DB) NewBatchWriter() *BatchWriter {
 	b := &BatchWriter{
-		db:   db,
+		db:   d.db,
 		stop: make(chan struct{}),
 		done: make(chan struct{}),
+	}
+	// A read-only handle holds its sole connection, so a batch would wait for one forever
+	if !d.writable {
+		b.err = errReadOnly
 	}
 	go b.flushLoop()
 	return b
 }
 
-// Upsert records one password, opening a batch if none is in progress and
-// committing once the batch is full. It returns the rows changed, exactly as
-// [sqlite.Queries.UpsertPassword] reports, so callers keep their found/changed
-// accounting unchanged.
-func (b *BatchWriter) Upsert(ctx context.Context, password string, count int64) (int64, error) {
+// Insert records a password under its SHA-1 hash, unless the hash is already stored.
+// It returns 1 if the row was added, and 0 if it was already present.
+func (b *BatchWriter) Insert(ctx context.Context, hash []byte, password string) (int64, error) {
+	return b.write(func(q *sqlite.Queries) (int64, error) {
+		return q.InsertPassword(ctx, sqlite.InsertPasswordParams{Hash: hash, Password: password})
+	})
+}
+
+// write runs one query inside the open batch, opening a batch if none is in
+// progress and committing once the batch is full. It returns the rows added.
+func (b *BatchWriter) write(query func(*sqlite.Queries) (int64, error)) (int64, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.err != nil {
@@ -71,7 +82,7 @@ func (b *BatchWriter) Upsert(ctx context.Context, password string, count int64) 
 		b.tx, b.q, b.rows, b.open = tx, sqlite.New(tx), 0, time.Now()
 	}
 
-	changed, err := b.q.UpsertPassword(ctx, sqlite.UpsertPasswordParams{Password: password, Count: count})
+	added, err := query(b.q)
 	if err != nil {
 		return 0, b.recordErr(err)
 	}
@@ -81,10 +92,10 @@ func (b *BatchWriter) Upsert(ctx context.Context, password string, count int64) 
 			return 0, b.recordErr(err)
 		}
 	}
-	return changed, nil
+	return added, nil
 }
 
-// Close stops the flusher, commits any pending batch, and truncates the WAL.
+// Close stops the flusher and commits any pending batch.
 func (b *BatchWriter) Close() error {
 	close(b.stop)
 	<-b.done
@@ -100,8 +111,7 @@ func (b *BatchWriter) Close() error {
 	if err := b.commitLocked(); err != nil {
 		return b.recordErr(err)
 	}
-	_, err := b.db.ExecContext(context.Background(), "PRAGMA wal_checkpoint(TRUNCATE)")
-	return err
+	return nil
 }
 
 // flushLoop commits the open batch once it has aged past batchMaxAge.

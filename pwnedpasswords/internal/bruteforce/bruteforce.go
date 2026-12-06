@@ -7,15 +7,10 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"os"
-	"runtime"
 	"sync"
 	"time"
 
 	"local.dev/pwnedpasswords/internal/checker"
-	"local.dev/pwnedpasswords/internal/database"
-	"local.dev/pwnedpasswords/internal/filter"
-	"local.dev/pwnedpasswords/internal/logging"
 	"local.dev/pwnedpasswords/internal/progress"
 )
 
@@ -43,15 +38,20 @@ const (
 
 // Options carries the resolved command-line settings.
 type Options struct {
-	DBPath     string
-	CachePath  string
-	FilterPath string
 	Level      int
 	Alphabet   []byte
 	Resume     string
 	Workers    int
 	Progress   time.Duration
 	Checkpoint time.Duration
+
+	// Recorded in the checkpoint, so a resumed run reopens the same files
+	DBPath     string
+	CachePath  string
+	FilterPath string
+
+	ConsoleLog *slog.Logger // Friendly progress lines
+	FileLog    *slog.Logger // Matching structured progress records
 }
 
 // AlphabetForLevel returns the candidate character set for a level.
@@ -72,57 +72,21 @@ func AlphabetForLevel(level int) ([]byte, error) {
 	}
 }
 
-// Run opens the databases, loads the filter if present, and runs the parallel
-// bruteforce; without a filter it falls back to a slow serial scan.
-func Run(ctx context.Context, logs logging.Logging, opts Options) (err error) {
-	workers := opts.Workers
-	if workers < 1 {
-		workers = runtime.NumCPU()
+// Run checks every candidate in turn, recording those found in the breach
+// corpus along with their breach counts. With a filter it searches in parallel
+// across opts.Workers; without one it falls back to a slow serial scan.
+func Run(ctx context.Context, chk *checker.Checker, opts Options) error {
+	if opts.Workers < 1 {
+		return fmt.Errorf("workers must be at least 1, not %d", opts.Workers)
 	}
-
-	_, writeDB, err := database.Open(ctx, opts.DBPath)
-	if err != nil {
-		return err
-	}
-	defer writeDB.Close()
-
-	cacheQueries, cacheDB, err := database.OpenRO(ctx, opts.CachePath, workers)
-	if err != nil {
-		return err
-	}
-	defer cacheDB.Close()
-	slog.Info("using databases", "output", opts.DBPath, "pwnedcache", opts.CachePath)
 
 	length, indices, err := resumeStart(opts.Alphabet, opts.Resume)
 	if err != nil {
 		return err
 	}
 
-	found, err := filter.Open(opts.FilterPath, opts.CachePath)
-	switch {
-	case errors.Is(err, os.ErrNotExist):
-		slog.Warn("no filter found; every candidate will hit the hashes table - build one with 'buildfilter'",
-			"path", opts.FilterPath)
-		found = nil
-	case errors.Is(err, filter.ErrStale):
-		return fmt.Errorf("filter %q is stale; rebuild it with 'buildfilter'", opts.FilterPath)
-	case err != nil:
-		return err
-	default:
-		defer found.Close()
-		slog.Info("using filter", "path", opts.FilterPath, "elements", found.NumEntries, "blocks", found.NumBlocks)
-	}
-
-	writer := database.NewBatchWriter(writeDB)
-	defer func() {
-		if cerr := writer.Close(); cerr != nil && err == nil {
-			err = cerr
-		}
-	}()
-
-	chk := &checker.Checker{Writer: writer, Cache: cacheQueries, Filter: found}
 	prog := &progress.Progress{}
-	rep := progress.StartReporter(opts.Progress, prog.ReportTo(logs.Console, logs.File, found != nil))
+	rep := progress.StartReporter(opts.Progress, prog.ReportTo(opts.ConsoleLog, opts.FileLog, chk.Filter != nil))
 	defer rep.StopAndReport()
 
 	cpPath, err := resumeFilePath()
@@ -138,18 +102,18 @@ func Run(ctx context.Context, logs logging.Logging, opts Options) (err error) {
 			Database:           opts.DBPath,
 			Cache:              opts.CachePath,
 			Filter:             opts.FilterPath,
-			Workers:            workers,
+			Workers:            opts.Workers,
 			ProgressInterval:   opts.Progress.String(),
 			CheckpointInterval: opts.Checkpoint.String(),
 		},
 	}
 
-	if found == nil {
+	if chk.Filter == nil {
 		return searchSerial(ctx, chk, prog, cp, opts.Alphabet, length, indices)
 	}
 
-	slog.Info("parallel bruteforce", "workers", workers)
-	return searchParallel(ctx, chk, prog, cp, opts.Alphabet, workers, length, indices)
+	slog.Info("parallel bruteforce", "workers", opts.Workers)
+	return searchParallel(ctx, chk, prog, cp, opts.Alphabet, opts.Workers, length, indices)
 }
 
 // searchParallel enumerates candidates length by length, sharding each length

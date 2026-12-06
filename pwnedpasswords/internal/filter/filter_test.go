@@ -1,11 +1,15 @@
 package filter
 
 import (
+	"bytes"
+	"encoding/binary"
+	"io"
 	"math/bits"
 	"math/rand"
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -20,6 +24,44 @@ func makeHashes(n int) []SHA1Hash {
 		r.Read(hashes[i][:])
 	}
 	return hashes
+}
+
+// writeFilter builds a filter over hashes and writes it beside a pretend source
+// database, returning the paths of both.
+func writeFilter(t *testing.T, numBlocks uint64, probes int, hashes []SHA1Hash) (path, source string) {
+	t.Helper()
+	dir := t.TempDir()
+	source = filepath.Join(dir, "source.db")
+	require.NoError(t, os.WriteFile(source, []byte("pretend database"), 0o644))
+	path = filepath.Join(dir, "test.filter")
+
+	built, err := New(numBlocks, probes)
+	require.NoError(t, err)
+	for _, h := range hashes {
+		built.Add(h)
+	}
+	require.NoError(t, built.Write(path, source))
+	return path, source
+}
+
+// editHeader rewrites the header of the filter file at path in place.
+func editHeader(t *testing.T, path string, edit func(*header)) {
+	t.Helper()
+	file, err := os.OpenFile(path, os.O_RDWR, 0)
+	require.NoError(t, err)
+	defer file.Close()
+
+	buf := make([]byte, headerSize)
+	_, err = io.ReadFull(file, buf)
+	require.NoError(t, err)
+	var h header
+	_, err = binary.Decode(buf, binary.LittleEndian, &h)
+	require.NoError(t, err)
+	edit(&h)
+	_, err = binary.Encode(buf, binary.LittleEndian, h)
+	require.NoError(t, err)
+	_, err = file.WriteAt(buf, 0)
+	require.NoError(t, err)
 }
 
 func TestFilter(t *testing.T) {
@@ -42,34 +84,41 @@ func TestFilter(t *testing.T) {
 		assert.Equal(t, uint64(1024), f.NumBlocks)
 	})
 
-	t.Run("New rejects a non-positive probe count", func(t *testing.T) {
+	t.Run("New rejects a block count too large to map", func(t *testing.T) {
+		_, err := New(1<<57, 8)
+		assert.ErrorContains(t, err, "at most")
+	})
+
+	t.Run("New rejects a probe count outside 1 to 64", func(t *testing.T) {
 		_, err := New(1024, 0)
+		require.Error(t, err)
+		_, err = New(1024, maxProbes+1)
 		require.Error(t, err)
 	})
 
 	t.Run("sets close to probes bits per element", func(t *testing.T) {
 		// Multiply-shift probes can occasionally collide within a word, so an
-		// element sets at most k bits and, averaged out, only a hair under k.
-		for _, k := range []int{8, 10, 16, 21} {
+		// element sets at most probes bits and, averaged out, only a hair under.
+		for _, probes := range []int{8, 16, 24} {
 			hashes := makeHashes(2000)
 			total := 0
 			for _, h := range hashes {
-				f, err := New(8, k)
+				f, err := New(8, probes)
 				require.NoError(t, err)
 				f.Add(h)
 				set := 0
-				for _, w := range f.blocks {
+				for _, w := range f.words {
 					set += bits.OnesCount64(w)
 				}
-				require.LessOrEqual(t, set, k, "an element can set at most k bits")
+				require.LessOrEqual(t, set, probes, "an element can set at most probes bits")
 				total += set
 			}
 			mean := float64(total) / float64(len(hashes))
-			assert.Greater(t, mean, float64(k)-1.0, "collisions should be rare, keeping the mean near k")
+			assert.Greater(t, mean, float64(probes)-1.0, "collisions should be rare, keeping the mean near probes")
 		}
 	})
 
-	t.Run("Contains finds every added hash", func(t *testing.T) {
+	t.Run("finds every added hash", func(t *testing.T) {
 		f, err := New(4096, 16)
 		require.NoError(t, err)
 		hashes := makeHashes(2000)
@@ -77,28 +126,27 @@ func TestFilter(t *testing.T) {
 			f.Add(h)
 		}
 		for _, h := range hashes {
-			assert.True(t, f.Contains(h), "added hash must be found")
+			assert.True(t, f.contains(h), "added hash must be found")
 		}
 	})
 
 	t.Run("never returns a false negative", func(t *testing.T) {
-		f, err := New(1<<16, 21)
+		f, err := New(1<<16, 24)
 		require.NoError(t, err)
 		hashes := makeHashes(50000)
 		for _, h := range hashes {
 			f.Add(h)
 		}
 		for _, h := range hashes {
-			require.True(t, f.Contains(h))
+			require.True(t, f.contains(h))
 		}
 	})
 
 	t.Run("false-positive rate stays low at realistic load", func(t *testing.T) {
-		// Fill to eight elements per block, the load the real presets run at, so
-		// probe-collision effects actually show. The old low-entropy placement sat
-		// near 1 in 260 here; multiply-shift keeps the rate orders of magnitude lower.
+		// The suggested 8 GiB preset: about sixteen entries per block with sixteen
+		// probes, where the sizing table predicts 1 in 175,000.
 		const blocks = 1 << 14
-		const load = 8
+		const load = 16
 		f, err := New(blocks, 16)
 		require.NoError(t, err)
 		for _, h := range makeHashes(blocks * load) {
@@ -112,27 +160,44 @@ func TestFilter(t *testing.T) {
 		var probe SHA1Hash
 		for range trials {
 			r.Read(probe[:])
-			if f.Contains(probe) {
+			if f.contains(probe) {
 				positives++
 			}
 		}
 		rate := float64(positives) / trials
-		assert.Less(t, rate, 1e-4, "false-positive rate must stay far below the old 1-in-260 defect")
+		assert.Less(t, rate, 2e-5, "false-positive rate must stay near the sizing table's 1 in 175,000")
+	})
+
+	t.Run("sorted hashes fill the blocks in ascending order", func(t *testing.T) {
+		f, err := New(1024, 16)
+		require.NoError(t, err)
+		hashes := makeHashes(5000)
+		slices.SortFunc(hashes, func(a, b SHA1Hash) int { return bytes.Compare(a[:], b[:]) })
+
+		var previous uint64
+		for _, h := range hashes {
+			base, _ := locate(h, f.shift, f.probes)
+			require.GreaterOrEqual(t, base, previous)
+			previous = base
+		}
+		// The top bits are uniform, so the sweep reaches the last block
+		assert.Equal(t, uint64(1023*wordsPerBlock), previous)
+	})
+
+	t.Run("a one-block filter puts every hash in that block", func(t *testing.T) {
+		f, err := New(1, 8)
+		require.NoError(t, err)
+		for _, h := range makeHashes(100) {
+			base, _ := locate(h, f.shift, f.probes)
+			require.Zero(t, base)
+			f.Add(h)
+			require.True(t, f.contains(h))
+		}
 	})
 
 	t.Run("survives a build, write, and reopen round trip", func(t *testing.T) {
-		dir := t.TempDir()
-		source := filepath.Join(dir, "source.db")
-		require.NoError(t, os.WriteFile(source, []byte("pretend database"), 0o644))
-		path := filepath.Join(dir, "test.filter")
-
-		built, err := New(2048, 16)
-		require.NoError(t, err)
 		hashes := makeHashes(500)
-		for _, h := range hashes {
-			built.Add(h)
-		}
-		require.NoError(t, built.Write(path, source))
+		path, source := writeFilter(t, 2048, 16, hashes)
 
 		loaded, err := Open(path, source)
 		require.NoError(t, err)
@@ -147,21 +212,46 @@ func TestFilter(t *testing.T) {
 	})
 
 	t.Run("detects a changed source database", func(t *testing.T) {
-		dir := t.TempDir()
-		source := filepath.Join(dir, "source.db")
-		require.NoError(t, os.WriteFile(source, []byte("original"), 0o644))
-		path := filepath.Join(dir, "test.filter")
-
-		built, err := New(1024, 8)
-		require.NoError(t, err)
-		built.Add(makeHashes(1)[0])
-		require.NoError(t, built.Write(path, source))
+		path, source := writeFilter(t, 1024, 8, makeHashes(1))
 
 		// Rewriting the source changes its size and modification time
 		require.NoError(t, os.WriteFile(source, []byte("changed content"), 0o644))
 
-		_, err = Open(path, source)
+		_, err := Open(path, source)
 		assert.ErrorIs(t, err, ErrStale)
+	})
+
+	t.Run("Open rejects a corrupt or outdated header", func(t *testing.T) {
+		for _, test := range []struct {
+			name string
+			edit func(*header)
+			want string
+		}{
+			{"no probes", func(h *header) { h.Probes = 0 }, "probes must be"},
+			{"too many probes", func(h *header) { h.Probes = maxProbes + 1 }, "probes must be"},
+			{"block count not a power of two", func(h *header) { h.NumBlocks = 3 }, "power of two"},
+			{"block count too large to map", func(h *header) { h.NumBlocks = 1 << 60 }, "at most"},
+			{"older version", func(h *header) { h.Version = 3 }, "unsupported filter version 3"},
+		} {
+			t.Run(test.name, func(t *testing.T) {
+				path, source := writeFilter(t, 1024, 8, makeHashes(10))
+				editHeader(t, path, test.edit)
+				_, err := Open(path, source)
+				assert.ErrorContains(t, err, test.want)
+			})
+		}
+	})
+
+	t.Run("Close unmaps the filter, and closing again is harmless", func(t *testing.T) {
+		hashes := makeHashes(10)
+		path, source := writeFilter(t, 1024, 8, hashes)
+		loaded, err := Open(path, source)
+		require.NoError(t, err)
+
+		require.NoError(t, loaded.Close())
+		assert.NoError(t, loaded.Close())
+		// A query after Close panics in Go, rather than faulting on the unmapped memory
+		assert.Panics(t, func() { loaded.Contains(hashes[0]) })
 	})
 }
 
@@ -170,8 +260,8 @@ func TestFilter(t *testing.T) {
 // pipeline's database work. Override the defaults with FILTER_PATH and
 // FILTER_SOURCE; the benchmark skips when the files are absent or stale.
 func BenchmarkContains(b *testing.B) {
-	path := envOr("FILTER_PATH", "../pwnedpasswords.filter")
-	source := envOr("FILTER_SOURCE", "../pwnedcache.db")
+	path := envOr("FILTER_PATH", "../../pwnedpasswords.filter")
+	source := envOr("FILTER_SOURCE", "../../pwnedcache.db")
 
 	f, err := Open(path, source)
 	if err != nil {

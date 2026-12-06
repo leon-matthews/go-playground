@@ -2,15 +2,11 @@ package database
 
 import (
 	"context"
-	"encoding/binary"
 	"fmt"
-	"path/filepath"
 	"testing"
-
-	"local.dev/pwnedcache/internal/database/sqlite"
 )
 
-// BenchmarkChunkSizes measures Insert throughput across chunk sizes.
+// BenchmarkChunkSizes measures insert throughput across chunk sizes.
 // It shows where larger chunks stop paying for themselves.
 func BenchmarkChunkSizes(b *testing.B) {
 	const rowsPerPrefix = 1_750
@@ -18,42 +14,20 @@ func BenchmarkChunkSizes(b *testing.B) {
 
 	for _, chunkSize := range []int{1, 10, 25, 50, 100, 250, 500, 1000} {
 		b.Run(fmt.Sprintf("chunk-%d", chunkSize), func(b *testing.B) {
-			_, db, err := Open(ctx, filepath.Join(b.TempDir(), "bench.db"))
+			db := openTemp(b)
+			inserter, err := newHashInserter(ctx, db.db, chunkSize)
 			if err != nil {
 				b.Fatal(err)
 			}
-			defer db.Close()
-			inserter, err := newHashInserter(ctx, db, chunkSize)
-			if err != nil {
-				b.Fatal(err)
-			}
-			defer inserter.Close()
+			defer inserter.close()
 
 			next := 0
 			for b.Loop() {
-				tx, err := db.BeginTx(ctx, nil)
-				if err != nil {
-					b.Fatal(err)
-				}
-				if err := inserter.Insert(ctx, tx, benchmarkRows(next, rowsPerPrefix)); err != nil {
-					b.Fatal(err)
-				}
-				if err := tx.Commit(); err != nil {
+				if err := insertAll(b, db, inserter, syntheticHashes(next, rowsPerPrefix)); err != nil {
 					b.Fatal(err)
 				}
 				next += rowsPerPrefix
 			}
 		})
 	}
-}
-
-// benchmarkRows builds distinct 20-byte hashes, numbered from offset.
-func benchmarkRows(offset, count int) []sqlite.InsertHashParams {
-	rows := make([]sqlite.InsertHashParams, count)
-	for i := range count {
-		hash := make([]byte, 20)
-		binary.BigEndian.PutUint64(hash[12:], uint64(offset+i))
-		rows[i] = sqlite.InsertHashParams{Hash: hash, Count: int64(offset + i + 1)}
-	}
-	return rows
 }
