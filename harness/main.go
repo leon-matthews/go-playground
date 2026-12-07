@@ -10,6 +10,13 @@ import (
 	"os/signal"
 	"strings"
 	"syscall"
+
+	"local.dev/harness/chat"
+)
+
+const (
+	defaultModel   = "gemma4:e4b"
+	defaultBaseURL = "http://localhost:11434/v1"
 )
 
 func main() {
@@ -30,8 +37,19 @@ func main() {
 	}
 }
 
+// env reads an environment variable, falling back to a default.
+func env(name, fallback string) string {
+	if v := os.Getenv(name); v != "" {
+		return v
+	}
+	return fallback
+}
+
 func run(ctx context.Context, args []string, stdout io.Writer) error {
-	client, err := NewClient()
+	baseURL := env("HARNESS_BASE_URL", defaultBaseURL)
+	model := env("HARNESS_MODEL", defaultModel)
+
+	client, err := chat.New(baseURL, model)
 	if err != nil {
 		return err
 	}
@@ -41,7 +59,7 @@ func run(ctx context.Context, args []string, stdout io.Writer) error {
 	if prompt == "" {
 		prompt = "How many cities does New Zealand have?"
 	}
-	messages := []Message{
+	messages := []chat.Message{
 		{Role: "user", Content: prompt},
 	}
 

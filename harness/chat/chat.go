@@ -1,18 +1,13 @@
-package main
+package chat
 
 import (
 	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"log"
 	"net/http"
 	"net/url"
-	"os"
-)
-
-const (
-	defaultModel   = "gemma4:e4b"
-	defaultBaseURL = "http://localhost:11434/v1"
 )
 
 // Message is a single entry in a conversation, in an OpenAI-compatible format.
@@ -40,20 +35,26 @@ type client struct {
 	model   string
 }
 
-func NewClient() (*client, error) {
-	rawURL := env("HARNESS_BASE_URL", defaultBaseURL)
-	baseURL, err := url.Parse(rawURL)
+// New attempts to creates a chat client
+func New(baseURL, model string) (*client, error) {
+	// Validate baseURL
+	u, err := url.Parse(baseURL)
 	if err != nil {
-		return nil, fmt.Errorf("invalid base url: %w", err)
+		return nil, fmt.Errorf("parsing URL: %w", err)
 	}
-	if baseURL.Scheme == "" {
-		return nil, fmt.Errorf("invalid base URL: %s", rawURL)
+	log.Println(u.Scheme)
+	log.Println(u.Host)
+	log.Println(u.Hostname())
+	if u.Scheme == "" {
+		u.Scheme = "https"
 	}
 
-	model := env("HARNESS_MODEL", defaultModel)
+	if u.Hostname() == "" {
+		return nil, fmt.Errorf("invalid base URL: %q", u.String())
+	}
 
 	c := client{
-		baseURL: baseURL,
+		baseURL: u,
 		client:  &http.Client{},
 		model:   model,
 	}
@@ -96,12 +97,4 @@ func (c *client) Chat(ctx context.Context, messages []Message) (Message, error) 
 		return Message{}, fmt.Errorf("chat server returned no choices")
 	}
 	return out.Choices[0].Message, nil
-}
-
-// env reads an environment variable, falling back to a default.
-func env(name, fallback string) string {
-	if v := os.Getenv(name); v != "" {
-		return v
-	}
-	return fallback
 }
