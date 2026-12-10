@@ -16,7 +16,7 @@ import (
 
 const (
 	defaultModel   = "gemma4:e4b"
-	defaultBaseURL = "http://localhost:11434/v1"
+	defaultBaseURL = "http://localhost:9931/v1"
 )
 
 func main() {
@@ -57,7 +57,7 @@ func run(ctx context.Context, args []string, stdout io.Writer) error {
 	prompt := strings.Join(args, " ")
 	prompt = strings.TrimSpace(prompt)
 	if prompt == "" {
-		prompt = "How many cities does New Zealand have?"
+		prompt = "Please output a greeting using a prime number of words"
 	}
 	messages := []chat.Message{
 		{Role: "user", Content: prompt},

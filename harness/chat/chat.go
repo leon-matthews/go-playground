@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"log"
 	"net/http"
 	"net/url"
 )
@@ -42,15 +41,13 @@ func New(baseURL, model string) (*client, error) {
 	if err != nil {
 		return nil, fmt.Errorf("parsing URL: %w", err)
 	}
-	log.Println(u.Scheme)
-	log.Println(u.Host)
-	log.Println(u.Hostname())
-	if u.Scheme == "" {
-		u.Scheme = "https"
-	}
-
 	if u.Hostname() == "" {
 		return nil, fmt.Errorf("invalid base URL: %q", u.String())
+	}
+	switch u.Scheme {
+	case "http", "https":
+	default:
+		return nil, fmt.Errorf("base URL requires scheme: %q", baseURL)
 	}
 
 	c := client{
