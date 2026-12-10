@@ -9,7 +9,7 @@ PACKAGES=(
     charm.land/glow/v3@latest
     mvdan.cc/gofumpt@latest
     golang.org/x/tools/cmd/goimports@latest
-    github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.15.0
+    github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.16.0
     github.com/oligot/go-mod-upgrade@latest
     golang.org/x/tools/gopls@latest
     golang.org/x/vuln/cmd/govulncheck@latest
