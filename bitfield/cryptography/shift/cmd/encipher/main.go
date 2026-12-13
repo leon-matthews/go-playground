@@ -11,10 +11,10 @@ import (
 func main() {
 	plaintext, err := io.ReadAll(os.Stdin)
 	if err != nil {
-		fmt.Println(os.Stderr, err)
+		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
 
-	ciphertext := shift.Encipher(plaintext)
+	ciphertext := shift.Encipher(1, plaintext)
 	os.Stdout.Write(ciphertext)
 }
