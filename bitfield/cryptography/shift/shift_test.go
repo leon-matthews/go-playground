@@ -9,24 +9,62 @@ import (
 	"local.dev/shift"
 )
 
+var cases = []struct {
+	key                   byte
+	plaintext, ciphertext []byte
+}{
+	{
+		key:        1,
+		plaintext:  []byte("HAL"),
+		ciphertext: []byte("IBM"),
+	},
+	{
+		key:        2,
+		plaintext:  []byte("SPEC"),
+		ciphertext: []byte("URGE"),
+	},
+	{
+		key:        3,
+		plaintext:  []byte("PERK"),
+		ciphertext: []byte("SHUN"),
+	},
+	{
+		key:        4,
+		plaintext:  []byte("GEL"),
+		ciphertext: []byte("KIP"),
+	},
+	{
+		key:        7,
+		plaintext:  []byte("CHEER"),
+		ciphertext: []byte("JOLLY"),
+	},
+	{
+		key:        10,
+		plaintext:  []byte("BEEF"),
+		ciphertext: []byte("LOOP"),
+	},
+}
+
 func TestEncipher(t *testing.T) {
 	t.Parallel()
 
-	tests := []struct {
-		key         byte
-		input, want []byte
-	}{
-		{1, []byte("HAL"), []byte("IBM")},
-		{2, []byte("SPEC"), []byte("URGE")},
-		{3, []byte("PERK"), []byte("SHUN")},
-		{4, []byte("GEL"), []byte("KIP")},
-	}
-
-	for _, tt := range tests {
-		name := fmt.Sprintf("transform %s to %s", tt.input, tt.want)
+	for _, tt := range cases {
+		name := fmt.Sprintf("encipher %s to %s", tt.plaintext, tt.ciphertext)
 		t.Run(name, func(t *testing.T) {
-			got := shift.Encipher(tt.key, tt.input)
-			assert.Equal(t, tt.want, got)
+			got := shift.Encipher(tt.key, tt.plaintext)
+			assert.Equal(t, tt.ciphertext, got)
+		})
+	}
+}
+
+func TestDecipher(t *testing.T) {
+	t.Parallel()
+
+	for _, tt := range cases {
+		name := fmt.Sprintf("decipher %s to %s", tt.ciphertext, tt.plaintext)
+		t.Run(name, func(t *testing.T) {
+			got := shift.Decipher(tt.key, tt.ciphertext)
+			assert.Equal(t, tt.plaintext, got)
 		})
 	}
 }
