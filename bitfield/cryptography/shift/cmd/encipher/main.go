@@ -1,6 +1,7 @@
 package main
 
 import (
+	"flag"
 	"fmt"
 	"io"
 	"os"
@@ -9,12 +10,18 @@ import (
 )
 
 func main() {
+	// Flags from user
+	key := flag.Int("key", 1, "shift value")
+	flag.Parse()
+
+	// Input from stdin
 	plaintext, err := io.ReadAll(os.Stdin)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
 
-	ciphertext := shift.Encipher(1, plaintext)
+	// Encrypt and output
+	ciphertext := shift.Encipher(byte(*key), plaintext)
 	os.Stdout.Write(ciphertext)
 }
