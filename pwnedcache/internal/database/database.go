@@ -192,9 +192,11 @@ var expectedSchema = sync.OnceValues(func() ([]string, error) {
 	return schemaOf(ctx, db)
 })
 
-// schemaOf lists every table and index in db as its type, name, and SQL text.
+// schemaOf lists every table and index in db, except SQLite's own, as its type, name, and SQL text.
 func schemaOf(ctx context.Context, db *sql.DB) ([]string, error) {
-	rows, err := db.QueryContext(ctx, "SELECT type, name, coalesce(sql, '') FROM sqlite_schema ORDER BY type, name")
+	// The sqlite_ prefix is reserved, so this skips only internal objects such as sqlite_stat1
+	rows, err := db.QueryContext(ctx, `SELECT type, name, coalesce(sql, '') FROM sqlite_schema
+		WHERE name NOT LIKE 'sqlite\_%' ESCAPE '\' ORDER BY type, name`)
 	if err != nil {
 		return nil, err
 	}

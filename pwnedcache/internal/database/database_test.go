@@ -290,6 +290,27 @@ func TestSchema(t *testing.T) {
 		assert.ErrorIs(t, err, database.ErrOutdatedSchema)
 	})
 
+	t.Run("statistics tables are ignored", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "test.db")
+		db, err := database.Open(ctx, path)
+		require.NoError(t, err)
+		require.NoError(t, db.Close(ctx))
+
+		// ANALYZE creates sqlite_stat1, as PRAGMA optimize may
+		raw, err := sql.Open("sqlite", path)
+		require.NoError(t, err)
+		_, err = raw.ExecContext(ctx, "ANALYZE")
+		require.NoError(t, err)
+		require.NoError(t, raw.Close())
+
+		db, err = database.Open(ctx, path)
+		require.NoError(t, err)
+		require.NoError(t, db.Close(ctx))
+		db, err = database.OpenReadOnly(ctx, path)
+		require.NoError(t, err)
+		require.NoError(t, db.Close(ctx))
+	})
+
 	t.Run("constraints reject malformed rows", func(t *testing.T) {
 		db := open(t).SQL()
 		const (
