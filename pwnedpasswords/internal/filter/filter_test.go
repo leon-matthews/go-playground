@@ -197,9 +197,9 @@ func TestFilter(t *testing.T) {
 
 	t.Run("survives a build, write, and reopen round trip", func(t *testing.T) {
 		hashes := makeHashes(500)
-		path, source := writeFilter(t, 2048, 16, hashes)
+		path, _ := writeFilter(t, 2048, 16, hashes)
 
-		loaded, err := Open(path, source)
+		loaded, err := Open(path)
 		require.NoError(t, err)
 		defer loaded.Close()
 
@@ -211,14 +211,15 @@ func TestFilter(t *testing.T) {
 		}
 	})
 
-	t.Run("detects a changed source database", func(t *testing.T) {
+	t.Run("records the source's modification time", func(t *testing.T) {
 		path, source := writeFilter(t, 1024, 8, makeHashes(1))
+		info, err := os.Stat(source)
+		require.NoError(t, err)
 
-		// Rewriting the source changes its size and modification time
-		require.NoError(t, os.WriteFile(source, []byte("changed content"), 0o644))
-
-		_, err := Open(path, source)
-		assert.ErrorIs(t, err, ErrStale)
+		loaded, err := Open(path)
+		require.NoError(t, err)
+		defer loaded.Close()
+		assert.True(t, loaded.SourceModTime.Equal(info.ModTime()))
 	})
 
 	t.Run("Open rejects a corrupt or outdated header", func(t *testing.T) {
@@ -234,9 +235,9 @@ func TestFilter(t *testing.T) {
 			{"older version", func(h *header) { h.Version = 3 }, "unsupported filter version 3"},
 		} {
 			t.Run(test.name, func(t *testing.T) {
-				path, source := writeFilter(t, 1024, 8, makeHashes(10))
+				path, _ := writeFilter(t, 1024, 8, makeHashes(10))
 				editHeader(t, path, test.edit)
-				_, err := Open(path, source)
+				_, err := Open(path)
 				assert.ErrorContains(t, err, test.want)
 			})
 		}
@@ -244,8 +245,8 @@ func TestFilter(t *testing.T) {
 
 	t.Run("Close unmaps the filter, and closing again is harmless", func(t *testing.T) {
 		hashes := makeHashes(10)
-		path, source := writeFilter(t, 1024, 8, hashes)
-		loaded, err := Open(path, source)
+		path, _ := writeFilter(t, 1024, 8, hashes)
+		loaded, err := Open(path)
 		require.NoError(t, err)
 
 		require.NoError(t, loaded.Close())
@@ -257,13 +258,12 @@ func TestFilter(t *testing.T) {
 
 // BenchmarkContains measures Contains throughput against the real, resident
 // on-disk filter, isolating the filter's per-query cost from the import
-// pipeline's database work. Override the defaults with FILTER_PATH and
-// FILTER_SOURCE; the benchmark skips when the files are absent or stale.
+// pipeline's database work. Override the default path with FILTER_PATH; the
+// benchmark skips when the file is absent.
 func BenchmarkContains(b *testing.B) {
 	path := envOr("FILTER_PATH", "../../pwnedpasswords.filter")
-	source := envOr("FILTER_SOURCE", "../../pwnedcache.db")
 
-	f, err := Open(path, source)
+	f, err := Open(path)
 	if err != nil {
 		b.Skipf("real filter unavailable: %v", err)
 	}

@@ -32,8 +32,7 @@ func (b *Builder) Add(hash SHA1Hash) {
 	b.add(hash)
 }
 
-// Write persists the filter to path, recording sourcePath's fingerprint so a
-// later [Open] can detect a stale filter.
+// Write persists the filter to path, recording sourcePath's size and modification time.
 // Everything is written to a temporary file beside path, which is then
 // atomically renamed into place.
 func (b *Builder) Write(path, sourcePath string) error {

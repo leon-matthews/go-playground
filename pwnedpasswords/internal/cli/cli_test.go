@@ -127,6 +127,7 @@ func TestRun(t *testing.T) {
 		code, _, stderr := run(t, wordlist, "wordlist", "-")
 		require.Equal(t, exitSuccess, code, stderr)
 		assert.Contains(t, stderr, "using filter")
+		assert.NotContains(t, stderr, "behind the pwnedcache")
 		assert.Contains(t, stderr, "1 db reads")
 
 		code, stdout, stderr := run(t, "", "export", "--format", "csv")
@@ -134,16 +135,36 @@ func TestRun(t *testing.T) {
 		assert.Equal(t, "hunter2,65763\n", stdout)
 	})
 
-	t.Run("wordlist refuses a stale filter", func(t *testing.T) {
+	// ageCache moves the pwnedcache's modification time forward by days
+	ageCache := func(t *testing.T, days int) {
+		t.Helper()
+		info, err := os.Stat(cachePath)
+		require.NoError(t, err)
+		later := info.ModTime().Add(time.Duration(days) * 24 * time.Hour)
+		require.NoError(t, os.Chtimes(cachePath, later, later))
+	}
+
+	t.Run("wordlist warns about a lagging filter", func(t *testing.T) {
 		t.Chdir(t.TempDir())
 		writeCache(t, map[string]int64{"hunter2": 65_763})
 		writeFilter(t, "hunter2")
-		later := time.Now().Add(time.Hour)
-		require.NoError(t, os.Chtimes(cachePath, later, later))
+		ageCache(t, 15)
+
+		code, _, stderr := run(t, wordlist, "wordlist", "-")
+		require.Equal(t, exitSuccess, code, stderr)
+		assert.Contains(t, stderr, "filter is behind the pwnedcache")
+		assert.Contains(t, stderr, "using filter")
+	})
+
+	t.Run("wordlist refuses a long-lagging filter", func(t *testing.T) {
+		t.Chdir(t.TempDir())
+		writeCache(t, map[string]int64{"hunter2": 65_763})
+		writeFilter(t, "hunter2")
+		ageCache(t, 61)
 
 		code, _, stderr := run(t, wordlist, "wordlist", "-")
 		assert.Equal(t, exitFailure, code)
-		assert.Contains(t, stderr, "stale")
+		assert.Contains(t, stderr, "61 days behind")
 	})
 
 	t.Run("wordlist without a pwnedcache fails", func(t *testing.T) {

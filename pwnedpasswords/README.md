@@ -6,9 +6,10 @@ A small security-research tool. It takes candidate passwords - either from word 
 brute-force generation - hashes each one with SHA-1, and looks the hash up in the read-only
 `hashes` table of a sibling [pwnedcache](../pwnedcache/) database (an offline copy of the
 [Have I Been Pwned password database](https://haveibeenpwned.com/Passwords)). Matches are
-stored in `pwnedpasswords.db` with their breach counts, and exported as plain-text or JSON
-denylists for use during website account creation. The whole table can also be dumped to CSV
-and reloaded with `merge`, which is how the database is backed up or rebuilt under a new schema.
+stored in `pwnedpasswords.db` by hash, and exported as plain-text or JSON denylists, ranked by
+their current breach counts in the pwnedcache, for use during website account creation. The
+whole table can also be dumped to CSV and reloaded with `merge`, which is how the database is
+backed up or rebuilt under a new schema.
 
 ## Prerequisites
 
@@ -34,9 +35,11 @@ zcat rockyou.txt.gz | pwnedpasswords wordlist -
 
 Build the membership filter once from the pwnedcache hashes. It is a split-block Bloom
 filter, memory-mapped read-only at query time, that lets `bruteforce` skip all but a tiny
-fraction of database lookups for candidates not in the corpus. Rebuild it whenever
-`pwnedcache.db` changes (it will not overwrite an existing filter, so remove the old one
-first):
+fraction of database lookups for candidates not in the corpus. Hashes added to the pwnedcache
+after the build are missing from the filter, so their candidates are skipped. Commands warn once
+`pwnedcache.db` was last changed 14 days or more after the build, and refuse a filter more than
+60 days behind. Rebuild it after significant updates (it will not overwrite an existing filter,
+so remove the old one first):
 
 ```
 pwnedpasswords buildfilter --8GB              # 8 GiB filter (suggested) -> pwnedpasswords.filter
@@ -63,9 +66,9 @@ pwnedpasswords export --top 1000 --format json
 ```
 
 Dump the whole table as CSV, or merge one or more CSVs back in - skipping any password already
-present, leaving existing counts untouched. Together they back up the database and rebuild it
-under the current schema: export from the old file, then merge into a fresh one. When a password
-appears in more than one CSV, the first occurrence's count is kept, so argument order matters.
+present. The CSV's count column is informational only: `merge` ignores it, as counts always come
+from the pwnedcache. Together they back up the database and rebuild it under the current schema:
+export from the old file, then merge into a fresh one.
 
 ```
 pwnedpasswords -d old.db export --format csv > backup.csv
@@ -139,7 +142,7 @@ The tool is split into focused packages, all under `internal/`. The module root 
 - `filter/` - the split-block Bloom filter: a `Builder` that fills it in memory and writes
   it out, and a `Filter` that memory-maps the file read-only for queries.
 - `database/` - owns all the SQL: a read-only `Cache` handle on the pwnedcache hashes, and a
-  `DB` handle on the output passwords with a batch writer for upserts and inserts. The
+  `DB` handle on the output passwords with a batch writer for inserts. The
   sqlc-generated queries in `database/internal/sqlite/` can only be imported by `database`.
 - `progress/` - running totals shared by the scanning commands, and the periodic
   progress/summary reporter.

@@ -52,6 +52,7 @@ import (
 	"io"
 	"os"
 	"syscall"
+	"time"
 	"unsafe"
 )
 
@@ -62,21 +63,20 @@ const (
 	headerSize  = 4096 // header bytes before the data; multiple of 8 keeps words aligned
 )
 
-// ErrStale reports that the filter was built from a different source database
-// than the one presented, so it must be rebuilt.
-var ErrStale = errors.New("filter is stale: source database has changed")
-
 // A Filter is a built filter, memory-mapped read-only from its file by [Open].
 // It is safe for concurrent use.
 type Filter struct {
 	bloom
+
+	// SourceModTime is the source database's modification time when the filter was built.
+	SourceModTime time.Time
+
 	mapping []byte // the whole mapped file, header included
 }
 
 // header is the metadata at the front of a filter file. Field order and types
 // define the little-endian on-disk layout; do not reorder. The source fields
-// fingerprint the database the filter was built from, letting Open detect a
-// stale filter.
+// record the database the filter was built from.
 type header struct {
 	Magic       [magicLength]byte
 	Version     uint32
@@ -123,9 +123,8 @@ func sourceFingerprint(path string) (size, mtime uint64, err error) {
 }
 
 // Open memory-maps the filter at path read-only.
-// It returns [ErrStale] if the filter was built from a different sourcePath
-// than the current one, and fails on a big-endian host.
-func Open(path, sourcePath string) (*Filter, error) {
+// It fails on a big-endian host.
+func Open(path string) (*Filter, error) {
 	if !littleEndian {
 		return nil, errByteOrder
 	}
@@ -143,14 +142,6 @@ func Open(path, sourcePath string) (*Filter, error) {
 	hdr, err := decodeHeader(buf[:])
 	if err != nil {
 		return nil, fmt.Errorf("%q: %w", path, err)
-	}
-
-	sourceSize, sourceMtime, err := sourceFingerprint(sourcePath)
-	if err != nil {
-		return nil, err
-	}
-	if sourceSize != hdr.SourceSize || sourceMtime != hdr.SourceMtime {
-		return nil, ErrStale
 	}
 
 	// decodeHeader capped NumBlocks, so neither length can overflow
@@ -174,6 +165,7 @@ func Open(path, sourcePath string) (*Filter, error) {
 	words := unsafe.Slice((*uint64)(unsafe.Pointer(&mapping[headerSize])), dataLen/8)
 	f := &Filter{bloom: newBloom(words, hdr.NumBlocks, int(hdr.Probes)), mapping: mapping}
 	f.NumEntries = hdr.NumEntries
+	f.SourceModTime = time.Unix(0, int64(hdr.SourceMtime))
 	return f, nil
 }
 
