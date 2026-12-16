@@ -68,3 +68,24 @@ func TestDecipher(t *testing.T) {
 		})
 	}
 }
+
+func TestCrack(t *testing.T) {
+	t.Parallel()
+
+	t.Run("finds keys", func(t *testing.T) {
+		for _, tt := range cases {
+			crib := tt.plaintext[:3]
+			name := fmt.Sprintf("crack %s using crib %s", tt.ciphertext, crib)
+			t.Run(name, func(t *testing.T) {
+				got, err := shift.Crack(tt.ciphertext, crib)
+				assert.NoError(t, err)
+				assert.Equal(t, tt.key, got)
+			})
+		}
+	})
+
+	t.Run("returns error when no key found", func(t *testing.T) {
+		_, err := shift.Crack([]byte("impossible"), []byte("bogus"))
+		assert.Error(t, err)
+	})
+}
