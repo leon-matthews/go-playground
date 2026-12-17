@@ -110,6 +110,17 @@ linters:
         linters:
           - gosec
 
+      # Mocks in test code often ignore parameters that their signature needs.
+      - path: _test\.go$
+        linters:
+          - revive
+        text: "^unused-parameter:"
+
+      # Don't check the spelling of translations, as misspell only knows English.
+      - path: internal/languages/(chsm|chtr|de|es|fr|ja)\.go$
+        linters:
+          - misspell
+
 issues:
   max-issues-per-linter: 0
   max-same-issues: 0
