@@ -3,4 +3,4 @@
 
 ## TODO
 
-Carry on from Chapter 3, page 51.
+Start Chapter 6, page 82
